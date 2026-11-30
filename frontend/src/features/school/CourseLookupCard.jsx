@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { BookOpen, ListPlus, Plus, Search, X } from 'lucide-react';
+import { Fragment, useMemo, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronRight, CornerDownRight, ListPlus, Plus, Search, X } from 'lucide-react';
 import { getAllowRegistClasses, lookupCourse } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,6 +39,7 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
   const [results, setResults] = useState([]);
   const [activeCourseId, setActiveCourseId] = useState('');
   const [selectedByCourse, setSelectedByCourse] = useState({});
+  const [practiceByCourse, setPracticeByCourse] = useState({});
   const [showAllowList, setShowAllowList] = useState(false);
   const [allowList, setAllowList] = useState(null);
   const [allowLoading, setAllowLoading] = useState(false);
@@ -157,29 +158,97 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
           }
           return next;
         });
+        setPracticeByCourse((prev) => {
+          const next = {};
+          for (const r of found) {
+            const prevMap = prev[r.course_id] || {};
+            const courseMap = {};
+            for (const c of r.classes) {
+              const childIds = new Set((c.children || []).map((ch) => ch.CurriculumID));
+              if (childIds.size > 0 && Array.isArray(prevMap[c.CurriculumID])) {
+                const kept = prevMap[c.CurriculumID].filter((id) => childIds.has(id));
+                if (kept.length > 0) courseMap[c.CurriculumID] = kept;
+              }
+            }
+            next[r.course_id] = courseMap;
+          }
+          return next;
+        });
       } else {
         setResults([]);
         setActiveCourseId('');
         setSelectedByCourse({});
+        setPracticeByCourse({});
       }
     } finally {
       setLoading(false);
     }
   }
 
-  function toggleClass(courseId, classId) {
+  function toggleClass(courseId, cls) {
+    const classId = cls.CurriculumID;
+    const children = Array.isArray(cls.children) ? cls.children : [];
+    const curSelected = selectedByCourse[courseId] || [];
+    const isRemoving = curSelected.includes(classId);
+
+    setError('');
     setSelectedByCourse((prev) => {
       const cur = prev[courseId] || [];
       const next = cur.includes(classId) ? cur.filter((x) => x !== classId) : [...cur, classId];
       return { ...prev, [courseId]: next };
     });
+
+    if (children.length > 0) {
+      setPracticeByCourse((prev) => {
+        const courseMap = { ...(prev[courseId] || {}) };
+        if (isRemoving) {
+          delete courseMap[classId];
+        } else if (children.length === 1 && !(courseMap[classId]?.length > 0)) {
+          // Tự chọn luôn nếu lớp Lý thuyết chỉ có duy nhất 1 nhóm Thực hành
+          courseMap[classId] = [children[0].CurriculumID];
+        }
+        return { ...prev, [courseId]: courseMap };
+      });
+    }
+  }
+
+  function togglePracticeClass(courseId, theoryId, practiceId) {
+    setError('');
+    setPracticeByCourse((prev) => {
+      const courseMap = { ...(prev[courseId] || {}) };
+      const cur = courseMap[theoryId] || [];
+      const next = cur.includes(practiceId)
+        ? cur.filter((x) => x !== practiceId)
+        : [...cur, practiceId];
+      if (next.length > 0) {
+        courseMap[theoryId] = next;
+      } else {
+        delete courseMap[theoryId];
+      }
+      return { ...prev, [courseId]: courseMap };
+    });
   }
 
   function toggleAllForCourse(course) {
     const allIds = course.classes.map((c) => c.CurriculumID);
-    setSelectedByCourse((prev) => {
-      const cur = prev[course.course_id] || [];
-      return { ...prev, [course.course_id]: cur.length === allIds.length ? [] : allIds };
+    const cur = selectedByCourse[course.course_id] || [];
+    const selectingAll = cur.length !== allIds.length;
+    setError('');
+    setSelectedByCourse((prev) => ({
+      ...prev,
+      [course.course_id]: selectingAll ? allIds : [],
+    }));
+    setPracticeByCourse((prev) => {
+      if (!selectingAll) {
+        return { ...prev, [course.course_id]: {} };
+      }
+      const courseMap = { ...(prev[course.course_id] || {}) };
+      for (const c of course.classes) {
+        if (Array.isArray(c.children) && c.children.length === 1 && !(courseMap[c.CurriculumID]?.length > 0)) {
+          courseMap[c.CurriculumID] = [c.children[0].CurriculumID];
+        }
+      }
+      return { ...prev, [course.course_id]: courseMap };
     });
   }
 
@@ -194,21 +263,75 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
       delete next[courseId];
       return next;
     });
+    setPracticeByCourse((prev) => {
+      const next = { ...prev };
+      delete next[courseId];
+      return next;
+    });
   }
 
   const activeCourse = results.find((r) => r.course_id === activeCourseId) || results[0] || null;
   const selectedCourses = results
-    .map((r) => ({
-      course_id: r.course_id,
-      study_type: r.study_type,
-      class_ids: selectedByCourse[r.course_id] || [],
-    }))
+    .map((r) => {
+      const classIds = selectedByCourse[r.course_id] || [];
+      const hasAnyChildren = r.classes.some((c) => Array.isArray(c.children) && c.children.length > 0);
+      const coursePracticeMap = practiceByCourse[r.course_id] || {};
+      const classMap = new Map(r.classes.map((c) => [c.CurriculumID, c]));
+
+      let pairs;
+      if (school === 'huflit' || hasAnyChildren) {
+        pairs = [];
+        for (const cid of classIds) {
+          const cls = classMap.get(cid);
+          const children = Array.isArray(cls?.children) ? cls.children : [];
+          if (children.length > 0) {
+            const pickedTh = coursePracticeMap[cid] || [];
+            for (const thId of pickedTh) {
+              pairs.push({ theory_id: cid, practice_id: thId });
+            }
+          } else {
+            pairs.push({ theory_id: cid, practice_id: '' });
+          }
+        }
+      }
+
+      return {
+        course_id: r.course_id,
+        study_type: r.study_type,
+        class_ids: classIds,
+        ...(pairs ? { pairs } : {}),
+      };
+    })
     .filter((r) => r.class_ids.length > 0);
 
   const totalSelectedClasses = selectedCourses.reduce((sum, r) => sum + r.class_ids.length, 0);
 
   function handleStageToQueue() {
     if (selectedCourses.length === 0) return;
+    // Kiểm tra nếu có lớp Lý thuyết kèm Thực hành nhưng chưa chọn nhóm Thực hành nào
+    const missingPractice = [];
+    for (const r of results) {
+      const selectedIds = selectedByCourse[r.course_id] || [];
+      const practiceMap = practiceByCourse[r.course_id] || {};
+      for (const c of r.classes) {
+        if (
+          selectedIds.includes(c.CurriculumID) &&
+          Array.isArray(c.children) &&
+          c.children.length > 0 &&
+          !(practiceMap[c.CurriculumID]?.length > 0)
+        ) {
+          missingPractice.push(c.ScheduleStudyUnitAlias || c.CurriculumID);
+        }
+      }
+    }
+    if (missingPractice.length > 0) {
+      setError(
+        `Lớp Lý thuyết ${missingPractice.join(', ')} có nhóm Thực hành đi kèm — vui lòng tick chọn ít nhất 1 nhóm Thực hành trong danh sách xổ xuống.`
+      );
+      return;
+    }
+
+    setError('');
     onAddToQueue(selectedCourses);
     setNotice(
       `Đã đưa ${selectedCourses.length} môn (${totalSelectedClasses} lớp) vào hàng chờ bên dưới. Bấm "Bắt đầu canh" ở Mục 2 khi sẵn sàng.`
@@ -419,39 +542,145 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
                           {activeCourse.classes.map((c) => {
                             const empty = Number(c.NumberRegistOfEmpty || 0);
                             const checked = selected.includes(c.CurriculumID);
+                            const children = Array.isArray(c.children) ? c.children : [];
+                            const hasChildren = children.length > 0;
+                            const pickedPractices =
+                              (practiceByCourse[activeCourse.course_id] || {})[c.CurriculumID] || [];
                             return (
-                              <TableRow
-                                key={c.CurriculumID}
-                                onClick={() => toggleClass(activeCourse.course_id, c.CurriculumID)}
-                                className={cn('cursor-pointer', checked && 'bg-blue-50/60 hover:bg-blue-50')}
-                              >
-                                <TableCell>
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => {}}
-                                    className="h-4 w-4 rounded border-input accent-primary"
+                              <Fragment key={c.CurriculumID}>
+                                <TableRow
+                                  onClick={() => toggleClass(activeCourse.course_id, c)}
+                                  className={cn('cursor-pointer', checked && 'bg-blue-50/60 hover:bg-blue-50')}
+                                >
+                                  <TableCell>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {}}
+                                        className="h-4 w-4 rounded border-input accent-primary"
+                                      />
+                                      {hasChildren &&
+                                        (checked ? (
+                                          <ChevronDown className="h-3.5 w-3.5 text-primary" />
+                                        ) : (
+                                          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                                        ))}
+                                    </div>
+                                  </TableCell>
+                                  <TableCell>
+                                    <div className="flex flex-wrap items-center gap-1.5 font-semibold text-foreground">
+                                      <span>{c.ScheduleStudyUnitAlias || c.CurriculumID}</span>
+                                      {hasChildren && (
+                                        <Badge
+                                          variant={
+                                            !checked
+                                              ? 'secondary'
+                                              : pickedPractices.length > 0
+                                                ? 'info'
+                                                : 'warning'
+                                          }
+                                          className="text-[10px] font-semibold"
+                                        >
+                                          {checked
+                                            ? pickedPractices.length > 0
+                                              ? `Đã chọn ${pickedPractices.length}/${children.length} TH`
+                                              : `Chọn nhóm TH (${children.length})`
+                                            : `${children.length} nhóm TH`}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-muted-foreground">
+                                      Sĩ số: {c.NumberOfStudents}
+                                    </div>
+                                  </TableCell>
+                                  <TableCell
+                                    className="text-xs leading-relaxed text-slate-700"
+                                    dangerouslySetInnerHTML={{ __html: c.Schedules || '' }}
                                   />
-                                </TableCell>
-                                <TableCell>
-                                  <div className="font-semibold text-foreground">
-                                    {c.ScheduleStudyUnitAlias || c.CurriculumID}
-                                  </div>
-                                  <div className="text-[11px] text-muted-foreground">
-                                    Sĩ số: {c.NumberOfStudents}
-                                  </div>
-                                </TableCell>
-                                <TableCell
-                                  className="text-xs leading-relaxed text-slate-700"
-                                  dangerouslySetInnerHTML={{ __html: c.Schedules || '' }}
-                                />
-                                <TableCell className="text-xs text-slate-700">
-                                  {(c.ProfessorName || '').trim()}
-                                </TableCell>
-                                <TableCell className="text-center">
-                                  <Badge variant={empty > 0 ? 'success' : 'secondary'}>{empty}</Badge>
-                                </TableCell>
-                              </TableRow>
+                                  <TableCell className="text-xs text-slate-700">
+                                    {(c.ProfessorName || '').trim()}
+                                  </TableCell>
+                                  <TableCell className="text-center">
+                                    <Badge variant={empty > 0 ? 'success' : 'secondary'}>{empty}</Badge>
+                                  </TableCell>
+                                </TableRow>
+
+                                {checked && hasChildren && (
+                                  <TableRow className="bg-slate-50/90 hover:bg-slate-50/90">
+                                    <TableCell colSpan={5} className="p-0">
+                                      <div className="border-l-2 border-primary/70 bg-blue-50/25 py-2 pl-6 pr-3">
+                                        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-primary">
+                                          <CornerDownRight className="h-3.5 w-3.5" />
+                                          <span>
+                                            Chọn nhóm Thực hành đi kèm lớp Lý thuyết{' '}
+                                            {c.ScheduleStudyUnitAlias || c.CurriculumID}:
+                                          </span>
+                                        </div>
+                                        <div className="overflow-hidden rounded-md border border-blue-200/80 bg-card">
+                                          <table className="w-full text-left text-xs">
+                                            <tbody>
+                                              {children.map((th) => {
+                                                const thEmpty = Number(th.NumberRegistOfEmpty || 0);
+                                                const thChecked = pickedPractices.includes(th.CurriculumID);
+                                                return (
+                                                  <tr
+                                                    key={`${c.CurriculumID}::${th.CurriculumID}`}
+                                                    onClick={(ev) => {
+                                                      ev.stopPropagation();
+                                                      togglePracticeClass(
+                                                        activeCourse.course_id,
+                                                        c.CurriculumID,
+                                                        th.CurriculumID
+                                                      );
+                                                    }}
+                                                    className={cn(
+                                                      'cursor-pointer border-b border-border/60 last:border-b-0 transition-colors hover:bg-blue-50/60',
+                                                      thChecked && 'bg-blue-50/80'
+                                                    )}
+                                                  >
+                                                    <td className="w-9 px-2.5 py-2">
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={thChecked}
+                                                        onChange={() => {}}
+                                                        className="h-3.5 w-3.5 rounded border-input accent-primary"
+                                                      />
+                                                    </td>
+                                                    <td className="w-40 px-2 py-2">
+                                                      <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                                                        <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                                                          TH
+                                                        </Badge>
+                                                        <span>{th.ScheduleStudyUnitAlias || th.CurriculumID}</span>
+                                                      </div>
+                                                      <div className="text-[11px] text-muted-foreground">
+                                                        Sĩ số: {th.NumberOfStudents}
+                                                      </div>
+                                                    </td>
+                                                    <td
+                                                      className="px-2 py-2 leading-relaxed text-slate-700"
+                                                      dangerouslySetInnerHTML={{ __html: th.Schedules || '' }}
+                                                    />
+                                                    <td className="w-36 px-2 py-2 text-slate-700">
+                                                      {(th.ProfessorName || '').trim()}
+                                                    </td>
+                                                    <td className="w-16 px-2 py-2 text-center">
+                                                      <Badge variant={thEmpty > 0 ? 'success' : 'secondary'}>
+                                                        {thEmpty}
+                                                      </Badge>
+                                                    </td>
+                                                  </tr>
+                                                );
+                                              })}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                              </Fragment>
                             );
                           })}
                         </TableBody>

@@ -40,7 +40,7 @@ class BaseSchoolManager:
         self.login_url = login_url
         core.load_env(self.env_path)
         self.base_cfg = yaml.safe_load(open(self.config_path, encoding="utf-8"))
-        self.session = core.make_session()
+        self._session = self._create_session()
         self.lock = threading.RLock()
         self.jobs = {}
         self.logs = []
@@ -55,6 +55,13 @@ class BaseSchoolManager:
         if os.environ.get(self.env_key):
             self.token_event.set()
         self._refresh_turn_id()
+
+    def _create_session(self):
+        return core.make_session()
+
+    @property
+    def session(self):
+        return self._session
 
     def add_log(self, level, message, job_id=None, course_id=None):
         entry = {
@@ -491,7 +498,7 @@ class BaseSchoolManager:
                 ctx = {**base, "class_id": cid, "_item": it}
                 try:
                     res = core.try_register(self.session, cfg, ctx, dry_run)
-                except requests.RequestException as e:
+                except core.NETWORK_ERRORS as e:
                     self.add_log("warn", f"⚠️ Lỗi mạng khi đăng ký {cid}: {type(e).__name__}", job_id=job_id, course_id=course_id)
                     res = "retry"
 
@@ -538,7 +545,7 @@ class BaseSchoolManager:
                 msg = (data.get("message") or data.get("Message") or data.get("error")) if isinstance(data, dict) else r.text[:200]
                 return False, msg or f"Lỗi API {rel_path} (HTTP {r.status_code})"
             return True, data
-        except requests.RequestException as e:
+        except core.NETWORK_ERRORS as e:
             return False, f"Lỗi kết nối máy chủ {self.school.upper()}: {type(e).__name__}"
 
     def _resolve_program_id(self, program_id=None):

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Play, Square, Trash2, X } from 'lucide-react';
-import { clearFinishedJobs, startWatchJob, stopWatchJob } from '@/lib/api';
+import { clearFinishedJobs, startHuflitLhpJobs, startWatchJob, stopWatchJob } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -33,14 +33,30 @@ export function WatcherPanel({
     setStarting(true);
     try {
       const errs = [];
+      const safeInterval = Math.max(2.0, Number(intervalSec) || 3.0);
       for (const item of queuedItems) {
-        const data = await startWatchJob(school, {
-          course_id: item.course_id,
-          study_type: item.study_type,
-          class_ids: item.class_ids,
-          interval: Math.max(2.0, Number(intervalSec) || 3.0),
-          dry_run: dryRun,
-        });
+        let data;
+        if (school === 'huflit' && Array.isArray(item.pairs) && item.pairs.length > 0) {
+          data = await startHuflitLhpJobs({
+            pairs: item.pairs.map((p) => ({
+              course_id: item.course_id,
+              theory_id: p.theory_id,
+              practice_id: p.practice_id || '',
+              study_type: item.study_type,
+            })),
+            interval: safeInterval,
+            dry_run: dryRun,
+            study_type: item.study_type,
+          });
+        } else {
+          data = await startWatchJob(school, {
+            course_id: item.course_id,
+            study_type: item.study_type,
+            class_ids: item.class_ids,
+            interval: safeInterval,
+            dry_run: dryRun,
+          });
+        }
         if (!data.ok) {
           errs.push(`${item.course_id}: ${data.error || 'Không thể bắt đầu canh.'}`);
         }
@@ -129,14 +145,33 @@ export function WatcherPanel({
                     </Button>
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {item.class_ids.map((cid) => (
-                      <span
-                        key={cid}
-                        className="rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-foreground"
-                      >
-                        {cid.slice(-2)}
-                      </span>
-                    ))}
+                    {Array.isArray(item.pairs) && item.pairs.length > 0
+                      ? item.pairs.map((p) => {
+                          const key = `${p.theory_id}:${p.practice_id || ''}`;
+                          const label = p.practice_id
+                            ? `LT ${p.theory_id.slice(-2)} + TH ${p.practice_id.slice(-2)}`
+                            : `LT ${p.theory_id.slice(-2)}`;
+                          const fullTitle = p.practice_id
+                            ? `Lý thuyết ${p.theory_id} + Thực hành ${p.practice_id}`
+                            : `Lý thuyết ${p.theory_id}`;
+                          return (
+                            <span
+                              key={key}
+                              title={fullTitle}
+                              className="rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-foreground"
+                            >
+                              {label}
+                            </span>
+                          );
+                        })
+                      : item.class_ids.map((cid) => (
+                          <span
+                            key={cid}
+                            className="rounded-md border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-foreground"
+                          >
+                            {cid.slice(-2)}
+                          </span>
+                        ))}
                   </div>
                 </div>
               ))}

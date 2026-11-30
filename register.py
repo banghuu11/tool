@@ -15,6 +15,12 @@ from datetime import datetime
 import requests
 import yaml
 
+try:
+    from curl_cffi.requests.errors import RequestsError as _CurlRequestsError
+    NETWORK_ERRORS = (requests.RequestException, _CurlRequestsError)
+except ImportError:
+    NETWORK_ERRORS = (requests.RequestException,)
+
 log = logging.getLogger("register")
 
 VHU_API_BASE = "https://regist_api.vhu.edu.vn/api/"
@@ -116,7 +122,7 @@ def login_vhu(
             return True, data
         msg = (data.get("message") or data.get("Message") or data.get("error")) if isinstance(data, dict) else r.text[:200]
         return False, msg or f"Đăng nhập thất bại (HTTP {r.status_code})"
-    except requests.RequestException as e:
+    except NETWORK_ERRORS as e:
         return False, f"Lỗi kết nối máy chủ {school_name}: {type(e).__name__}"
 
 
@@ -130,7 +136,7 @@ def fetch_turn_id(session, cfg, retries=10):
         try:
             r = session.get(t["url"], headers=t.get("headers", {}), timeout=cfg.get("timeout", 10))
             break
-        except requests.RequestException as e:
+        except NETWORK_ERRORS as e:
             log.warning("Lấy TurnID lỗi mạng (%s), thử lại...", type(e).__name__)
             time.sleep(2)
     if r is None:
@@ -333,7 +339,7 @@ def main():
                 log.info("🔔 %sCÓ CHỖ TRỐNG ở %s (%s chỗ) -> đang đăng ký...", mode, cand["class_id"], n)
                 try:
                     res = try_register(session, cfg, ctx, a.dry_run)
-                except requests.RequestException as e:
+                except NETWORK_ERRORS as e:
                     log.warning("⚠️ Lỗi mạng khi đăng ký: %s", type(e).__name__)
                     res = "retry"
                 if res == "success":

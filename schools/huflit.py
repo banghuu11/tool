@@ -6,9 +6,16 @@ import random
 import threading
 import uuid
 
-import requests
-
+import register as core
 from .base import BaseSchoolManager
+
+try:
+    import certifi
+    from curl_cffi import requests as curl_requests
+    _CURL_VERIFY = certifi.where()
+except ImportError:
+    curl_requests = None
+    _CURL_VERIFY = True
 
 
 HUFLIT_API_BASE = "https://dkmhapi.huflit.edu.vn/api/"
@@ -17,9 +24,13 @@ HUFLIT_HEADERS = {
     "Content-Type": "application/json",
     "Origin": "https://dkmh.huflit.edu.vn",
     "Referer": "https://dkmh.huflit.edu.vn/",
-    # dkmhapi.huflit.edu.vn chặn User-Agent mặc định của python-requests (HTTP 403)
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 }
+if curl_requests is None:
+    # Fallback khi chưa cài curl-cffi: tránh User-Agent mặc định của python-requests bị 403
+    HUFLIT_HEADERS["User-Agent"] = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
 
 
 class HuflitManager(BaseSchoolManager):
@@ -33,6 +44,7 @@ class HuflitManager(BaseSchoolManager):
         # IdDot (turn_id) sẽ được lấy khi UI gọi get_credit_quota / overview.
         self._initializing = True
         self._known_study_unit_ids = set()
+        self._session_local = threading.local()
         try:
             super().__init__(
                 base_dir=base_dir,
@@ -43,8 +55,25 @@ class HuflitManager(BaseSchoolManager):
                 headers=HUFLIT_HEADERS,
                 login_url="https://dkmh.huflit.edu.vn/student",
             )
+            if curl_requests is None:
+                self.add_log("warn", "⚠️ Chưa cài curl-cffi, HUFLIT đang dùng requests thường (chạy: pip install curl-cffi).")
         finally:
             self._initializing = False
+
+    def _create_session(self):
+        if curl_requests is not None:
+            return None
+        return core.make_session()
+
+    @property
+    def session(self):
+        if curl_requests is None:
+            return self._session
+        s = getattr(self._session_local, "session", None)
+        if s is None:
+            s = curl_requests.Session(impersonate="chrome", verify=_CURL_VERIFY)
+            self._session_local.session = s
+        return s
 
     def _refresh_turn_id(self):
         if getattr(self, "_initializing", False):
@@ -199,7 +228,7 @@ class HuflitManager(BaseSchoolManager):
         }
         try:
             r = self.session.post(url, headers=headers, params=params, json=row, timeout=15)
-        except requests.RequestException as e:
+        except core.NETWORK_ERRORS as e:
             return False, f"Lỗi kết nối máy chủ HUFLIT: {type(e).__name__}"
 
         if r.status_code in (401, 403):
@@ -244,6 +273,69 @@ class HuflitManager(BaseSchoolManager):
             return data if isinstance(data, list) else None
         except Exception:
             return None
+
+    @staticmethod
+    def _group_theory_practice(schedule_list):
+        """Gom các lớp Thực hành (ParentID == LT.CurriculumID) vào mảng `children` của lớp Lý thuyết."""
+        theories = []
+        theory_map = {}
+        practices = []
+
+        for raw in schedule_list:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            parent_id = str(item.get("ParentID") or "").strip().upper()
+            is_lt = (not parent_id) or item.get("StudyUnitTypeID") == 1
+            if is_lt:
+                item["children"] = []
+                theories.append(item)
+                cid = str(item.get("CurriculumID") or "").strip().upper()
+                sid = str(item.get("ScheduleStudyUnitID") or "").strip().upper()
+                if cid and cid not in theory_map:
+                    theory_map[cid] = item
+                if sid and sid not in theory_map:
+                    theory_map[sid] = item
+            else:
+                practices.append(item)
+
+        orphans = []
+        for th in practices:
+            parent_id = str(th.get("ParentID") or "").strip().upper()
+            parent = theory_map.get(parent_id)
+            if parent is not None:
+                parent["children"].append(th)
+            else:
+                th["children"] = []
+                orphans.append(th)
+
+        for lt in theories:
+            lt["children"].sort(key=lambda x: str(x.get("CurriculumID") or ""))
+
+        grouped = sorted(theories, key=lambda x: str(x.get("CurriculumID") or ""))
+        if orphans:
+            grouped.extend(sorted(orphans, key=lambda x: str(x.get("CurriculumID") or "")))
+        return grouped
+
+    def lookup_course(self, raw_code, study_type="KH"):
+        """Tìm danh sách lớp HUFLIT giữ nguyên toàn bộ nhóm Thực hành lồng dưới từng lớp Lý thuyết."""
+        code = (raw_code or "").strip().upper()
+        if not code:
+            return False, "Vui lòng nhập mã môn."
+        prefix = str(self.base_cfg.get("term_prefix", self.default_term_prefix))
+        course_id = code if (not prefix or code.startswith(prefix)) else prefix + code
+        prog_id = self._resolve_program_id()
+        if not prog_id:
+            return False, "Không xác định được mã chương trình đào tạo (StudyProgramID)."
+        schedule_list = self._fetch_schedule_list(course_id, study_type, prog_id)
+        if schedule_list == "auth":
+            return False, "Token hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại."
+        if not isinstance(schedule_list, list):
+            return False, "Lỗi kết nối khi tải danh sách lớp."
+        if not schedule_list:
+            return False, f"Không tìm thấy lớp nào cho môn {course_id} ({study_type})."
+        classes = self._group_theory_practice(schedule_list)
+        return True, {"course_id": course_id, "study_type": study_type, "classes": classes}
 
     @staticmethod
     def _find_lhp_pair(schedule_list, theory_id, practice_id=""):
@@ -299,7 +391,7 @@ class HuflitManager(BaseSchoolManager):
         }
         try:
             r = self.session.post(url, headers=headers, params=params, json=payload_items, timeout=15)
-        except requests.RequestException as e:
+        except core.NETWORK_ERRORS as e:
             return "network", f"Lỗi mạng: {type(e).__name__}"
 
         if r.status_code in (401, 403):

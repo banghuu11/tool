@@ -12,7 +12,6 @@ turn_lookup:
     Accept: "application/json, text/plain, */*"
     Origin: "https://dkmh.huflit.edu.vn"
     Referer: "https://dkmh.huflit.edu.vn/"
-    User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   field: IdDot
 
 request:
@@ -24,7 +23,6 @@ request:
     Accept: "application/json, text/plain, */*"
     Origin: "https://dkmh.huflit.edu.vn"
     Referer: "https://dkmh.huflit.edu.vn/"
-    User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     Content-Type: "application/json"
   body: "@item"
 
@@ -40,7 +38,6 @@ watch:
       Accept: "application/json, text/plain, */*"
       Origin: "https://dkmh.huflit.edu.vn"
       Referer: "https://dkmh.huflit.edu.vn/"
-      User-Agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       Content-Type: "application/json"
     body: { ReqParam1: "{program_id}", ReqParam2: "KH", ReqParam3: "{course_id}", ReqParam4: "0" }
   id_field: CurriculumID
