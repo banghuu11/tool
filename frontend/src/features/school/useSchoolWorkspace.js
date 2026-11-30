@@ -45,11 +45,48 @@ export function useSchoolWorkspace(school, soundOn) {
     [school]
   );
 
+  const hasActiveTask = Boolean(
+    status?.browser_login_active ||
+      status?.jobs?.some((j) => j.status === 'running' || j.status === 'waiting_token')
+  );
+
+  // Chỉ gọi 1 lần khi vào trang (hoặc đổi trường)
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 1000);
-    return () => clearInterval(timer);
   }, [refresh]);
+
+  // Chỉ bật polling (1.5s/lần) khi thực sự có job đang chạy hoặc đang đăng nhập trình duyệt,
+  // và tự tạm dừng khi chuyển sang tab khác
+  useEffect(() => {
+    if (!hasActiveTask) return undefined;
+
+    let timer = null;
+    const start = () => {
+      if (timer || document.hidden) return;
+      timer = setInterval(refresh, 1500);
+    };
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        refresh();
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [hasActiveTask, refresh]);
 
   useEffect(() => {
     if (status?.token_valid && !loadedTokenRef.current) {
