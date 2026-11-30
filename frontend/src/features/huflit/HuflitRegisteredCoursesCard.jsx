@@ -1,0 +1,215 @@
+import { useState } from 'react';
+import { BookCheck, RefreshCw, Trash2 } from 'lucide-react';
+import { cancelHuflitRegisteredClass } from '@/lib/api';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { cn } from '@/lib/utils';
+
+export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenValid }) {
+  const registered = portal?.registered || [];
+  const quota = portal?.quota;
+  const programs = portal?.programs || [];
+
+  const [cancelingId, setCancelingId] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  // HUFLIT trả 2 dòng (Lý thuyết + Thực hành) cho cùng 1 học phần; chỉ tính tín chỉ & số học phần trên dòng cha (Lý thuyết)
+  const parentRows = registered.filter((r) => !r.ParentScheduleStudyUnitID);
+  const courseCount = parentRows.length || registered.length;
+  const totalCredits = (parentRows.length ? parentRows : registered).reduce(
+    (sum, r) => sum + Number(r.Credits || 0),
+    0
+  );
+
+  async function handleCancel(row) {
+    const id = row.ScheduleStudyUnitID || row.ScheduleStudyUnitAlias || '';
+    const label = `${row.CurriculumName || ''} (${id})`;
+    if (!window.confirm(`Xác nhận hủy đăng ký môn ${label}?\n(Nếu có nhóm Thực hành đi kèm sẽ tự hủy theo.)`)) {
+      return;
+    }
+    setError('');
+    setNotice('');
+    setCancelingId(id);
+    try {
+      const res = await cancelHuflitRegisteredClass({
+        row,
+        turn_id: quota?.IdDot,
+        program_id: portal?.program_id,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Hủy học phần thất bại.');
+      } else {
+        setNotice(res.message || `Đã hủy ${label}`);
+        await onRefresh?.();
+      }
+    } catch {
+      setError('Lỗi kết nối server cục bộ khi hủy môn.');
+    } finally {
+      setCancelingId('');
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <BookCheck className="h-4 w-4 text-primary" />
+            <span>
+              Các môn đã đăng ký ({courseCount} học phần{registered.length !== courseCount ? ` / ${registered.length} lớp` : ''})
+            </span>
+          </CardTitle>
+          <CardDescription className="mt-1 flex flex-wrap items-center gap-2">
+            <span>
+              Tổng tín chỉ: <strong className="text-foreground">{totalCredits}</strong>
+            </span>
+            {quota && (
+              <>
+                <span>•</span>
+                <span>
+                  Hạn mức: {quota.MainTermMinCredits ?? 0}–{quota.MainTermMaxCredits ?? '?'} TC
+                </span>
+                {quota.YearStudy && quota.TermID && (
+                  <>
+                    <span>•</span>
+                    <span>
+                      {quota.YearStudy} ({quota.TermID})
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+            {programs.length > 0 && (
+              <>
+                <span>•</span>
+                <span>{programs[0].StudyProgramName || programs[0].StudyProgramID}</span>
+              </>
+            )}
+          </CardDescription>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {quota && (
+            <Badge variant={quota.RegistAble ? 'success' : 'warning'}>
+              {quota.RegistAble ? 'Đang mở đăng ký' : quota.RegistAbleDescr || 'Chưa mở đăng ký'}
+            </Badge>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!tokenValid || loading}
+            onClick={() => onRefresh()}
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+            {loading ? 'Đang tải...' : 'Tải lại'}
+          </Button>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-3">
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            {notice}
+          </div>
+        )}
+
+        {!tokenValid ? (
+          <div className="rounded-xl border border-dashed border-border bg-secondary/40 p-5 text-center text-sm text-muted-foreground">
+            Đăng nhập để tải danh sách các môn đã đăng ký từ cổng HUFLIT.
+          </div>
+        ) : registered.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border bg-secondary/40 p-5 text-center text-sm text-muted-foreground">
+            {loading
+              ? 'Đang đồng bộ dữ liệu từ cổng HUFLIT...'
+              : portal?.errors?.registered
+                ? `Không tải được danh sách: ${portal.errors.registered}`
+                : 'Chưa có môn học nào được đăng ký trong đợt này.'}
+          </div>
+        ) : (
+          <div className="max-h-80 overflow-auto rounded-lg border border-border">
+            <Table className="border-0">
+              <TableHeader>
+                <TableRow className="hover:bg-secondary">
+                  <TableHead className="w-24">Loại</TableHead>
+                  <TableHead>Mã LHP</TableHead>
+                  <TableHead>Tên môn học</TableHead>
+                  <TableHead className="w-14 text-center">TC</TableHead>
+                  <TableHead>Lịch học</TableHead>
+                  <TableHead>Giảng viên</TableHead>
+                  <TableHead className="w-28 text-center">Trạng thái</TableHead>
+                  <TableHead className="w-24 text-center">Thao tác</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {registered.map((row) => {
+                  const id = row.ScheduleStudyUnitID || row.ScheduleStudyUnitAlias;
+                  const isPractice = Boolean(row.ParentScheduleStudyUnitID) || row.StudyUnitTypeID === 2;
+                  const canDelete = Boolean(row.IsDelete) && !row.ParentScheduleStudyUnitID;
+                  return (
+                    <TableRow key={id} className={cn(isPractice && 'bg-slate-50/70')}>
+                      <TableCell className="text-xs font-medium">
+                        <Badge variant={isPractice ? 'secondary' : 'info'}>
+                          {row.StudyUnitTypeName || (isPractice ? 'Thực hành' : 'Lý thuyết')}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-mono text-xs font-semibold text-foreground">{id}</div>
+                        <div className="text-[11px] text-muted-foreground">{row.CurriculumID}</div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-medium text-foreground">{row.CurriculumName}</div>
+                      </TableCell>
+                      <TableCell className="text-center font-semibold">
+                        {isPractice ? '—' : Number(row.Credits || 0)}
+                      </TableCell>
+                      <TableCell className="text-xs leading-relaxed text-slate-700">
+                        {(row.Schedules || '').replace(/<br\s*\/?>/gi, ' · ')}
+                      </TableCell>
+                      <TableCell className="text-xs text-slate-700">
+                        {(row.ProfessorName || '').trim()}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        {row.TrungLich ? (
+                          <Badge variant="destructive">Trùng lịch</Badge>
+                        ) : (
+                          <Badge variant="success">Đã đăng ký</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        {canDelete ? (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            disabled={cancelingId === id}
+                            onClick={() => handleCancel(row)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {cancelingId === id ? 'Đang hủy...' : 'Hủy'}
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            {isPractice ? 'Theo LT' : '—'}
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

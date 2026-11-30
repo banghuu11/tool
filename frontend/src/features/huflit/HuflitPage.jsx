@@ -4,8 +4,9 @@ import { SchoolHeader } from '@/features/school/SchoolHeader';
 import { CourseLookupCard } from '@/features/school/CourseLookupCard';
 import { WatcherPanel } from '@/features/school/WatcherPanel';
 import { LogPanel } from '@/features/school/LogPanel';
-import { RegisteredCoursesCard } from '@/features/school/RegisteredCoursesCard';
 import { HuflitLoginDialog } from './HuflitLoginDialog';
+import { HuflitQuickLhpCard } from './HuflitQuickLhpCard';
+import { HuflitRegisteredCoursesCard } from './HuflitRegisteredCoursesCard';
 
 export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
   const [showLogin, setShowLogin] = useState(false);
@@ -42,6 +43,12 @@ export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
         onBackHome={onBackHome}
       />
 
+      <HuflitQuickLhpCard
+        portal={portal}
+        tokenValid={Boolean(status?.token_valid)}
+        onStarted={refresh}
+      />
+
       <CourseLookupCard school="huflit" portal={portal} onAddToQueue={addToQueue} />
 
       <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr]">
@@ -56,7 +63,7 @@ export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
         <LogPanel logs={status?.logs || []} />
       </div>
 
-      <RegisteredCoursesCard
+      <HuflitRegisteredCoursesCard
         portal={portal}
         loading={portalLoading}
         onRefresh={refreshPortal}

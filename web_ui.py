@@ -94,6 +94,12 @@ def make_handler(managers):
 
             manager = self._get_manager(body.get("school", "vhu"))
 
+            if hasattr(manager, "handle_post"):
+                handled = manager.handle_post(path, body)
+                if handled is not None:
+                    code, payload = handled
+                    return self._send_json(code, payload)
+
             if path == "/api/login":
                 ok, data = manager.login(
                     body.get("username", ""),

@@ -74,6 +74,25 @@ export function getAllowRegistClasses(school, { study_type, program_id, year_stu
   });
 }
 
+export function startHuflitLhpJobs({ pairs, interval, dry_run, study_type }) {
+  return postJson('/api/huflit/jobs/start-lhp', {
+    school: 'huflit',
+    pairs,
+    interval,
+    dry_run,
+    study_type,
+  });
+}
+
+export function cancelHuflitRegisteredClass({ row, turn_id, program_id }) {
+  return postJson('/api/huflit/registered/cancel', {
+    school: 'huflit',
+    row,
+    turn_id,
+    program_id,
+  });
+}
+
 export function playBeep(freq = 880, duration = 0.25) {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
