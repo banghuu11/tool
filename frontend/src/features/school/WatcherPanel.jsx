@@ -22,7 +22,7 @@ export function WatcherPanel({
   jobs,
   onRefresh,
 }) {
-  const [intervalSec, setIntervalSec] = useState(1.0);
+  const [intervalSec, setIntervalSec] = useState(3.0);
   const [dryRun, setDryRun] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +38,7 @@ export function WatcherPanel({
           course_id: item.course_id,
           study_type: item.study_type,
           class_ids: item.class_ids,
-          interval: Number(intervalSec) || 1.0,
+          interval: Math.max(2.0, Number(intervalSec) || 3.0),
           dry_run: dryRun,
         });
         if (!data.ok) {
@@ -148,8 +148,8 @@ export function WatcherPanel({
                   <span>Nghỉ (giây):</span>
                   <Input
                     type="number"
-                    step="0.1"
-                    min="0.4"
+                    step="0.5"
+                    min="2.0"
                     value={intervalSec}
                     onChange={(e) => setIntervalSec(e.target.value)}
                     className="h-8 w-16 px-2 text-xs"

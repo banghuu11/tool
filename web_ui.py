@@ -8,6 +8,7 @@ import copy
 import json
 import mimetypes
 import os
+import random
 import threading
 import time
 import uuid
@@ -475,9 +476,10 @@ class WatcherManager:
         classes = sorted(items.values(), key=lambda x: x.get("CurriculumID", ""))
         return True, {"course_id": course_id, "study_type": study_type, "classes": classes}
 
-    def start_job(self, course_id, class_ids, interval=1.0, dry_run=False, study_type="KH"):
+    def start_job(self, course_id, class_ids, interval=3.0, dry_run=False, study_type="KH"):
         if not class_ids:
             return False, "Chưa chọn lớp nào để canh."
+        safe_interval = max(2.0, float(interval or 3.0))
         job_id = uuid.uuid4().hex[:8]
         stop_event = threading.Event()
         job = {
@@ -485,7 +487,7 @@ class WatcherManager:
             "course_id": course_id,
             "study_type": study_type,
             "class_ids": list(class_ids),
-            "interval": max(0.4, float(interval or 1.0)),
+            "interval": safe_interval,
             "dry_run": bool(dry_run),
             "status": "running",
             "rounds": 0,
@@ -522,6 +524,8 @@ class WatcherManager:
     def _run_job(self, job_id):
         info = core.decode_jwt_info(os.environ.get(self.env_key, "")) or {}
         prog_id = info.get("program_ids") or self.base_cfg.get("vars", {}).get("program_id")
+        last_turn_refresh = 0.0
+        error_streak = 0
         while True:
             with self.lock:
                 job = self.jobs.get(job_id)
@@ -529,11 +533,12 @@ class WatcherManager:
                     return
                 course_id = job["course_id"]
                 class_ids = list(job["class_ids"])
-                interval = job["interval"]
+                interval = max(2.0, float(job["interval"] or 3.0))
                 dry_run = job["dry_run"]
                 study_type = job["study_type"]
 
-            if self.turn_id is None:
+            if self.turn_id is None and (time.time() - last_turn_refresh) >= 60.0:
+                last_turn_refresh = time.time()
                 self._refresh_turn_id()
             cfg = self._build_cfg(study_type=study_type, program_id=prog_id)
             base = {"course_id": course_id, **cfg.get("vars", {})}
@@ -552,9 +557,18 @@ class WatcherManager:
                 continue
 
             if items is None:
-                self.add_log("warn", f"⚠️ Lỗi mạng khi kiểm tra {course_id}, thử lại...", job_id=job_id, course_id=course_id)
-                job["stop_event"].wait(interval)
+                error_streak += 1
+                backoff = min(60.0, interval * (2 ** min(error_streak - 1, 4))) + random.uniform(0.3, 1.2)
+                self.add_log(
+                    "warn",
+                    f"⚠️ Lỗi mạng khi kiểm tra {course_id}, chờ {backoff:.1f}s rồi thử lại...",
+                    job_id=job_id,
+                    course_id=course_id,
+                )
+                job["stop_event"].wait(backoff)
                 continue
+
+            error_streak = 0
 
             with self.lock:
                 job["rounds"] += 1
@@ -598,7 +612,7 @@ class WatcherManager:
                 else:
                     self.add_log("error", f"❌ {cid} bị từ chối: {res}", job_id=job_id, course_id=course_id)
 
-            job["stop_event"].wait(interval)
+            job["stop_event"].wait(interval + random.uniform(0.3, 1.0))
 
     def _public_job(self, job):
         return {k: v for k, v in job.items() if k != "stop_event"}

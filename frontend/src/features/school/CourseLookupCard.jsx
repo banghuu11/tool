@@ -112,19 +112,23 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
     setNotice('');
     setLoading(true);
     try {
-      const settled = await Promise.all(
-        pairs.map(async ({ code, studyType }) => {
-          try {
-            const data = await lookupCourse(school, { course_id: code, study_type: studyType });
-            if (!data.ok) {
-              return { ok: false, code, error: data.error || `Không tìm thấy môn ${code}.` };
-            }
-            return { ok: true, code, data: data.data };
-          } catch {
-            return { ok: false, code, error: `Lỗi kết nối khi tìm môn ${code}.` };
+      const settled = [];
+      for (let i = 0; i < pairs.length; i++) {
+        const { code, studyType } = pairs[i];
+        if (i > 0) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+        try {
+          const data = await lookupCourse(school, { course_id: code, study_type: studyType });
+          if (!data.ok) {
+            settled.push({ ok: false, code, error: data.error || `Không tìm thấy môn ${code}.` });
+          } else {
+            settled.push({ ok: true, code, data: data.data });
           }
-        })
-      );
+        } catch {
+          settled.push({ ok: false, code, error: `Lỗi kết nối khi tìm môn ${code}.` });
+        }
+      }
 
       const found = [];
       const errs = [];
