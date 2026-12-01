@@ -8,7 +8,15 @@ import { HuflitLoginDialog } from './HuflitLoginDialog';
 import { HuflitQuickLhpCard } from './HuflitQuickLhpCard';
 import { HuflitRegisteredCoursesCard } from './HuflitRegisteredCoursesCard';
 
-export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
+export function HuflitPage({
+  soundOn,
+  onToggleSound,
+  onBackHome,
+  hasValidLicense,
+  licenseKeyCode,
+  onLicenseActivated,
+  onOpenBilling,
+}) {
   const [showLogin, setShowLogin] = useState(false);
   const {
     status,
@@ -44,6 +52,7 @@ export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
       />
 
       <HuflitQuickLhpCard
+        school="huflit"
         portal={portal}
         tokenValid={Boolean(status?.token_valid)}
         onStarted={refresh}
@@ -64,6 +73,7 @@ export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
       </div>
 
       <HuflitRegisteredCoursesCard
+        school="huflit"
         portal={portal}
         loading={portalLoading}
         onRefresh={refreshPortal}
@@ -73,6 +83,10 @@ export function HuflitPage({ soundOn, onToggleSound, onBackHome }) {
       <HuflitLoginDialog
         open={showLogin}
         status={status}
+        hasValidLicense={hasValidLicense}
+        licenseKeyCode={licenseKeyCode}
+        onLicenseActivated={onLicenseActivated}
+        onOpenBilling={onOpenBilling}
         onStatusUpdate={setStatus}
         onClose={() => setShowLogin(false)}
         onSuccess={(newStatus) => {

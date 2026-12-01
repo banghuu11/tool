@@ -36,8 +36,9 @@ export function WatcherPanel({
       const safeInterval = Math.max(2.0, Number(intervalSec) || 3.0);
       for (const item of queuedItems) {
         let data;
-        if (school === 'huflit' && Array.isArray(item.pairs) && item.pairs.length > 0) {
+        if ((school === 'huflit' || school === 'vhu') && Array.isArray(item.pairs) && item.pairs.length > 0) {
           data = await startHuflitLhpJobs({
+            school,
             pairs: item.pairs.map((p) => ({
               course_id: item.course_id,
               theory_id: p.theory_id,

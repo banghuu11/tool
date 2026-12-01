@@ -56,8 +56,8 @@ function parseBulkLhp(raw, defaultStudyType) {
   return pairs;
 }
 
-export function HuflitQuickLhpCard({ portal, tokenValid, onStarted }) {
-  const defaultStudyType = portal?.active_study_type || 'NKH';
+export function HuflitQuickLhpCard({ school = 'huflit', portal, tokenValid, onStarted }) {
+  const defaultStudyType = portal?.active_study_type || (school === 'vhu' ? 'KH' : 'NKH');
 
   const studyTypes = useMemo(() => {
     const raw = portal?.study_types;
@@ -137,6 +137,7 @@ export function HuflitQuickLhpCard({ portal, tokenValid, onStarted }) {
     setSubmitting(true);
     try {
       const data = await startHuflitLhpJobs({
+        school,
         pairs: validPairs,
         interval: Math.max(2.0, Number(intervalSec) || 3.0),
         dry_run: dryRun,
@@ -163,7 +164,7 @@ export function HuflitQuickLhpCard({ portal, tokenValid, onStarted }) {
           <CardTitle className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-primary" />
             <span>Đăng ký nhanh theo Mã LHP (Lý thuyết + Thực hành)</span>
-            <Badge variant="info">Riêng HUFLIT</Badge>
+            <Badge variant="info">{school.toUpperCase()}</Badge>
           </CardTitle>
           <CardDescription className="mt-1">
             Nhập trực tiếp nhiều môn cùng lúc (Lý thuyết trước, Thực hành sau — bỏ trống ô Thực hành nếu môn không có TH). Tool tự canh đủ slot cả cặp rồi gửi đăng ký song song.
@@ -221,7 +222,7 @@ export function HuflitQuickLhpCard({ portal, tokenValid, onStarted }) {
                 <Input
                   value={p.theoryId}
                   onChange={(e) => updatePair(p.id, { theoryId: e.target.value })}
-                  placeholder="Mã LHP Lý thuyết (vd: 262123038406)"
+                  placeholder={school === 'vhu' ? 'Mã LHP Lý thuyết (vd: 262MMC40701)' : 'Mã LHP Lý thuyết (vd: 262123038406)'}
                   className="min-w-[210px] flex-1 font-mono"
                 />
                 <Input

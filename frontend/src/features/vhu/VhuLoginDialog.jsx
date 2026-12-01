@@ -1,10 +1,22 @@
 import { useState } from 'react';
-import { loginAccount, saveSchoolToken } from '@/lib/api';
+import { activateLicenseKey, loginAccount, saveSchoolToken } from '@/lib/api';
+import { LicenseKeyField } from '@/features/billing/LicenseKeyField';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 
-export function VhuLoginDialog({ open, loginBlocked = false, loginBlockReason = '', onClose, onSuccess }) {
+export function VhuLoginDialog({
+  open,
+  loginBlocked = false,
+  loginBlockReason = '',
+  hasValidLicense = false,
+  licenseKeyCode = '',
+  onLicenseActivated,
+  onOpenBilling,
+  onClose,
+  onSuccess,
+}) {
+  const [licenseInput, setLicenseInput] = useState('');
   const [tab, setTab] = useState('account');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -16,12 +28,29 @@ export function VhuLoginDialog({ open, loginBlocked = false, loginBlockReason = 
 
   const isBlocked = loginBlocked || blockedLocal;
 
+  async function ensureLicenseReady() {
+    if (hasValidLicense) return true;
+    const clean = licenseInput.trim().toUpperCase();
+    if (!clean) {
+      setError('Vui lòng nhập & kích hoạt License Key trước khi đăng nhập cổng trường.');
+      return false;
+    }
+    const act = await activateLicenseKey(clean);
+    if (!act.ok) {
+      setError(act.error || 'License Key không hợp lệ.');
+      return false;
+    }
+    onLicenseActivated?.(act.data);
+    return true;
+  }
+
   async function handleLogin(e) {
     e.preventDefault();
     if (loading || isBlocked) return;
     setError('');
     setLoading(true);
     try {
+      if (!(await ensureLicenseReady())) return;
       const data = await loginAccount('vhu', { username, password, phonenumber });
       if (!data.ok) {
         setBlockedLocal(true);
@@ -50,6 +79,7 @@ export function VhuLoginDialog({ open, loginBlocked = false, loginBlockReason = 
     setError('');
     setLoading(true);
     try {
+      if (!(await ensureLicenseReady())) return;
       const data = await saveSchoolToken('vhu', token);
       if (!data.ok) {
         setError(data.error || 'Token không hợp lệ.');
@@ -72,6 +102,18 @@ export function VhuLoginDialog({ open, loginBlocked = false, loginBlockReason = 
       title="Đăng nhập Cổng sinh viên VHU"
       description="Mật khẩu không được lưu lại; chỉ lưu Token phiên làm việc vào file .env."
     >
+      <LicenseKeyField
+        hasValidLicense={hasValidLicense}
+        licenseKeyCode={licenseKeyCode}
+        value={licenseInput}
+        onChange={setLicenseInput}
+        onActivated={onLicenseActivated}
+        onOpenBilling={() => {
+          onClose();
+          onOpenBilling?.();
+        }}
+      />
+
       <div className="mb-4 grid grid-cols-2 gap-2">
         <Button
           variant={tab === 'account' ? 'default' : 'outline'}

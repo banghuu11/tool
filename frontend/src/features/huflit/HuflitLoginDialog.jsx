@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, KeyRound, Loader2 } from 'lucide-react';
-import { saveSchoolToken, startBrowserLogin } from '@/lib/api';
+import { activateLicenseKey, saveSchoolToken, startBrowserLogin } from '@/lib/api';
+import { LicenseKeyField } from '@/features/billing/LicenseKeyField';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -40,7 +41,18 @@ function previewJwt(raw) {
   }
 }
 
-export function HuflitLoginDialog({ open, status, onStatusUpdate, onClose, onSuccess }) {
+export function HuflitLoginDialog({
+  open,
+  status,
+  hasValidLicense = false,
+  licenseKeyCode = '',
+  onLicenseActivated,
+  onOpenBilling,
+  onStatusUpdate,
+  onClose,
+  onSuccess,
+}) {
+  const [licenseInput, setLicenseInput] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [token, setToken] = useState('');
@@ -72,12 +84,29 @@ export function HuflitLoginDialog({ open, status, onStatusUpdate, onClose, onSuc
     }
   }, [open, browserActive, status, onSuccess]);
 
+  async function ensureLicenseReady() {
+    if (hasValidLicense) return true;
+    const clean = licenseInput.trim().toUpperCase();
+    if (!clean) {
+      setError('Vui lòng nhập & kích hoạt License Key trước khi đăng nhập cổng trường.');
+      return false;
+    }
+    const act = await activateLicenseKey(clean);
+    if (!act.ok) {
+      setError(act.error || 'License Key không hợp lệ.');
+      return false;
+    }
+    onLicenseActivated?.(act.data);
+    return true;
+  }
+
   async function handleOpenBrowserLogin(e) {
     e.preventDefault();
     if (launchingBrowser || browserActive) return;
     setError('');
     setLaunchingBrowser(true);
     try {
+      if (!(await ensureLicenseReady())) return;
       const data = await startBrowserLogin('huflit', { username, password });
       setPassword('');
       if (!data.ok) {
@@ -106,6 +135,7 @@ export function HuflitLoginDialog({ open, status, onStatusUpdate, onClose, onSuc
     }
     setLoading(true);
     try {
+      if (!(await ensureLicenseReady())) return;
       const data = await saveSchoolToken('huflit', token);
       if (!data.ok) {
         setError(data.error || 'Token HUFLIT không hợp lệ.');
@@ -128,6 +158,18 @@ export function HuflitLoginDialog({ open, status, onStatusUpdate, onClose, onSuc
       description="Token được lưu riêng vào biến HUFLIT_TOKEN trong file .env cục bộ."
       className="max-w-lg"
     >
+      <LicenseKeyField
+        hasValidLicense={hasValidLicense}
+        licenseKeyCode={licenseKeyCode}
+        value={licenseInput}
+        onChange={setLicenseInput}
+        onActivated={onLicenseActivated}
+        onOpenBilling={() => {
+          onClose();
+          onOpenBilling?.();
+        }}
+      />
+
       <form onSubmit={handleOpenBrowserLogin} className="mb-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/5 p-3.5">
         <div className="text-xs font-bold text-foreground">
           Cách 1 (Khuyên dùng): Đăng nhập tài khoản HUFLIT

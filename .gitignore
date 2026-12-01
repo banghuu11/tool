@@ -1,5 +1,7 @@
 # Secrets & local runtime files
 .env
+backend/.env
+.tool_auth.json
 *.log
 .browser_profiles/
 

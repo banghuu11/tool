@@ -1,12 +1,13 @@
 """Base manager chia sẻ cho các cổng trường sử dụng PSC API."""
 import copy
+from datetime import datetime
+from http import HTTPStatus
 import json
 import os
 import random
 import threading
 import time
 import uuid
-from datetime import datetime
 from urllib.parse import urlparse
 
 import requests
@@ -43,6 +44,7 @@ class BaseSchoolManager:
         self.base_cfg = yaml.safe_load(open(self.config_path, encoding="utf-8"))
         self._session = self._create_session()
         self.lock = threading.RLock()
+        self._known_study_unit_ids = set()
         self.jobs = {}
         self.logs = []
         self.turn_id = None
@@ -371,28 +373,478 @@ class BaseSchoolManager:
             with self.lock:
                 self.browser_login_active = False
 
+    def _derive_course_id(self, lhp_code):
+        code = str(lhp_code or "").strip().upper()
+        with self.lock:
+            known = sorted(self._known_study_unit_ids, key=len, reverse=True)
+        for suid in known:
+            if code.startswith(suid) and len(code) >= len(suid):
+                return suid
+        if self.school == "vhu":
+            # Mã môn VHU thường 9 ký tự (vd: 262MMC407 + hậu tố 01..13)
+            return code[:9] if len(code) > 9 else code
+        # Mã môn HUFLIT chuẩn 10 ký tự (vd: 2621230384 + hậu tố 06 / 54 / 100)
+        return code[:10] if len(code) > 10 else code
+
+    def _fetch_schedule_list(self, course_id, study_type, program_id):
+        """Gọi GetAllScheduleUnitAllowRegist và giữ nguyên list (không ghi đè trùng CurriculumID khác ParentID)."""
+        token = os.environ.get(self.env_key, "")
+        if not token:
+            return "auth"
+        headers = {**self.headers, "Authorization": f"Bearer {token}"}
+        url = self.api_base + "Regist/GetAllScheduleUnitAllowRegist"
+        payload = {
+            "ReqParam1": str(program_id),
+            "ReqParam2": str(study_type or "KH"),
+            "ReqParam3": str(course_id),
+            "ReqParam4": "0",
+        }
+        try:
+            r = self.session.post(url, headers=headers, json=payload, timeout=15)
+            if r.status_code in (401, 403):
+                return "auth"
+            if not r.ok:
+                return None
+            data = r.json()
+            return data if isinstance(data, list) else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _group_theory_practice(schedule_list):
+        """Gom các lớp Thực hành (ParentID == LT.CurriculumID) vào mảng `children` của lớp Lý thuyết."""
+        theories = []
+        theory_map = {}
+        practices = []
+
+        for raw in schedule_list:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            parent_id = str(item.get("ParentID") or "").strip().upper()
+            is_lt = (not parent_id) or item.get("StudyUnitTypeID") == 1
+            if is_lt:
+                item["children"] = []
+                theories.append(item)
+                cid = str(item.get("CurriculumID") or "").strip().upper()
+                sid = str(item.get("ScheduleStudyUnitID") or "").strip().upper()
+                if cid and cid not in theory_map:
+                    theory_map[cid] = item
+                if sid and sid not in theory_map:
+                    theory_map[sid] = item
+            else:
+                practices.append(item)
+
+        orphans = []
+        for th in practices:
+            parent_id = str(th.get("ParentID") or "").strip().upper()
+            parent = theory_map.get(parent_id)
+            if parent is not None:
+                parent["children"].append(th)
+            else:
+                th["children"] = []
+                orphans.append(th)
+
+        for lt in theories:
+            lt["children"].sort(key=lambda x: str(x.get("CurriculumID") or ""))
+
+        grouped = sorted(theories, key=lambda x: str(x.get("CurriculumID") or ""))
+        if orphans:
+            grouped.extend(sorted(orphans, key=lambda x: str(x.get("CurriculumID") or "")))
+        return grouped
+
     def lookup_course(self, raw_code, study_type="KH"):
+        """Tìm danh sách lớp, giữ đủ nhóm Thực hành lồng dưới từng lớp Lý thuyết."""
         code = (raw_code or "").strip().upper()
         if not code:
             return False, "Vui lòng nhập mã môn."
         prefix = str(self.base_cfg.get("term_prefix", self.default_term_prefix))
         course_id = code if (not prefix or code.startswith(prefix)) else prefix + code
-        info = core.decode_jwt_info(os.environ.get(self.env_key, "")) or {}
-        prog_id = info.get("program_ids") or self.base_cfg.get("vars", {}).get("program_id")
-        cfg = self._build_cfg(study_type=study_type, program_id=prog_id)
-        if self.turn_id is None:
-            self._refresh_turn_id()
-            cfg = self._build_cfg(study_type=study_type, program_id=prog_id)
-        base = {"course_id": course_id, **cfg.get("vars", {}), "class_id": ""}
-        items = core.fetch_items(self.session, cfg, base)
-        if items == "auth":
+        prog_id = self._resolve_program_id()
+        if not prog_id:
+            return False, "Không xác định được mã chương trình đào tạo (StudyProgramID)."
+        schedule_list = self._fetch_schedule_list(course_id, study_type, prog_id)
+        if schedule_list == "auth":
             return False, "Token hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại."
-        if not isinstance(items, dict):
+        if not isinstance(schedule_list, list):
             return False, "Lỗi kết nối khi tải danh sách lớp."
-        if not items:
+        if not schedule_list:
             return False, f"Không tìm thấy lớp nào cho môn {course_id} ({study_type})."
-        classes = sorted(items.values(), key=lambda x: x.get("CurriculumID", ""))
+        classes = self._group_theory_practice(schedule_list)
         return True, {"course_id": course_id, "study_type": study_type, "classes": classes}
+
+    @staticmethod
+    def _find_lhp_pair(schedule_list, theory_id, practice_id=""):
+        lt_obj = None
+        for it in schedule_list:
+            if not isinstance(it, dict):
+                continue
+            if str(it.get("CurriculumID") or "").strip().upper() == theory_id:
+                is_lt = (not str(it.get("ParentID") or "").strip()) or it.get("StudyUnitTypeID") == 1
+                if is_lt:
+                    lt_obj = it
+                    break
+                if lt_obj is None:
+                    lt_obj = it
+
+        th_obj = None
+        if practice_id:
+            fallback_th = None
+            for it in schedule_list:
+                if not isinstance(it, dict):
+                    continue
+                if str(it.get("CurriculumID") or "").strip().upper() == practice_id:
+                    parent = str(it.get("ParentID") or "").strip().upper()
+                    if parent == theory_id:
+                        th_obj = it
+                        break
+                    if fallback_th is None:
+                        fallback_th = it
+            if th_obj is None:
+                th_obj = fallback_th
+        return lt_obj, th_obj
+
+    def _register_lhp_items(self, payload_items, program_id, dry_run=False, action="REGIST", turn_id=None):
+        if dry_run:
+            return "success", "DRY-RUN: bỏ qua gửi đăng ký thật"
+        tid = turn_id if turn_id not in (None, "", 0) else self.turn_id
+        if tid in (None, "", 0):
+            ok_q, qdata = self.get_credit_quota(program_id=program_id)
+            if ok_q and isinstance(qdata, dict):
+                tid = qdata.get("IdDot")
+        if tid in (None, ""):
+            return "error", "Chưa lấy được TurnID (IdDot) của đợt đăng ký."
+
+        token = os.environ.get(self.env_key, "")
+        if not token:
+            return "auth", "Chưa có token."
+        headers = {**self.headers, "Authorization": f"Bearer {token}"}
+        url = self.api_base + "Regist/RegistScheduleStudyUnit"
+        params = {
+            "TurnID": str(tid),
+            "Action": action,
+            "StudyProgramID": str(program_id),
+        }
+        try:
+            r = self.session.post(url, headers=headers, params=params, json=payload_items, timeout=15)
+        except core.NETWORK_ERRORS as e:
+            return "network", f"Lỗi mạng: {type(e).__name__}"
+
+        if r.status_code in (401, 403):
+            return "auth", f"HTTP {r.status_code}"
+        text = (r.text or "").strip().strip('"')
+        low = text.lower()
+        if r.ok:
+            if any(w in low for w in ("đầy", "hết chỗ", "full", "vượt quá sĩ số")):
+                return "full", text[:200]
+            if "thành công" in low:
+                return "success", text[:200]
+            return "error", text[:200] or f"HTTP {r.status_code}"
+        return "error", text[:200] or f"HTTP {r.status_code}"
+
+    def start_lhp_jobs(self, pairs, interval=3.0, dry_run=False, study_type="KH"):
+        """Tạo song song nhiều job canh trực tiếp theo cặp Mã LHP (Lý thuyết + Thực hành)."""
+        if not isinstance(pairs, list) or not pairs:
+            return False, "Chưa nhập cặp Mã LHP nào."
+        if len(pairs) > self.MAX_ACTIVE_JOBS:
+            return False, f"Tối đa {self.MAX_ACTIVE_JOBS} cặp môn mỗi lần khởi chạy."
+
+        try:
+            safe_interval = max(2.0, float(interval or 3.0))
+        except (TypeError, ValueError):
+            return False, "Chu kỳ kiểm tra (interval) không hợp lệ."
+
+        with self.lock:
+            active_count = sum(1 for j in self.jobs.values() if j["status"] in ("running", "waiting_token"))
+            if active_count >= self.MAX_ACTIVE_JOBS:
+                return False, f"Đã đạt giới hạn tối đa {self.MAX_ACTIVE_JOBS} luồng canh đang chạy."
+
+        created = []
+        for raw in pairs:
+            if not isinstance(raw, dict):
+                continue
+            theory_id = str(raw.get("theory_id") or "").strip().upper()
+            practice_id = str(raw.get("practice_id") or "").strip().upper()
+            if not theory_id:
+                continue
+            with self.lock:
+                active_now = sum(1 for j in self.jobs.values() if j["status"] in ("running", "waiting_token"))
+                if active_now >= self.MAX_ACTIVE_JOBS:
+                    break
+            st = str(raw.get("study_type") or study_type or "KH").strip().upper()
+            raw_cid = str(raw.get("course_id") or "").strip().upper()
+            prefix = str(self.base_cfg.get("term_prefix", self.default_term_prefix))
+            derived = raw_cid or self._derive_course_id(theory_id)
+            course_id = derived if (not prefix or derived.startswith(prefix)) else prefix + derived
+            if not prefix or theory_id.startswith(prefix):
+                full_lt = theory_id
+            else:
+                full_lt = prefix + theory_id
+            full_th = (prefix + practice_id) if (practice_id and prefix and not practice_id.startswith(prefix)) else practice_id
+            class_ids = [full_lt] + ([full_th] if full_th else [])
+
+            job_id = uuid.uuid4().hex[:8]
+            stop_event = threading.Event()
+            job = {
+                "id": job_id,
+                "course_id": course_id,
+                "study_type": st,
+                "class_ids": class_ids,
+                "theory_id": full_lt,
+                "practice_id": full_th,
+                "interval": safe_interval,
+                "dry_run": bool(dry_run),
+                "status": "running",
+                "rounds": 0,
+                "slots": {cid: "?" for cid in class_ids},
+                "result": None,
+                "started_at": datetime.now().strftime("%H:%M:%S"),
+                "stop_event": stop_event,
+            }
+            with self.lock:
+                self.jobs[job_id] = job
+            label = f"LT {full_lt} + TH {full_th}" if full_th else f"LT {full_lt}"
+            self.add_log(
+                "info",
+                f"🚀 Bắt đầu canh nhanh [{course_id}/{st}] {label} (mỗi {safe_interval:.1f}s)",
+                job_id=job_id,
+                course_id=course_id,
+            )
+            t = threading.Thread(target=self._run_lhp_job, args=(job_id,), daemon=True)
+            t.start()
+            created.append(self._public_job(job))
+
+        if not created:
+            return False, "Vui lòng nhập ít nhất 1 Mã LHP Lý thuyết hợp lệ."
+        return True, created
+
+    def _run_lhp_job(self, job_id):
+        prog_id = self._resolve_program_id()
+        error_streak = 0
+        while True:
+            with self.lock:
+                job = self.jobs.get(job_id)
+                if not job or job["stop_event"].is_set():
+                    return
+                course_id = job["course_id"]
+                theory_id = job["theory_id"]
+                practice_id = job["practice_id"]
+                study_type = job["study_type"]
+                interval = max(2.0, float(job["interval"] or 3.0))
+                dry_run = job["dry_run"]
+
+            if not prog_id:
+                prog_id = self._resolve_program_id()
+
+            schedule_list = self._fetch_schedule_list(course_id, study_type, prog_id)
+            if schedule_list == "auth":
+                with self.lock:
+                    job["status"] = "waiting_token"
+                self.token_event.clear()
+                self.add_log("auth", f"🔑 Token hết hạn! Tạm dừng canh {theory_id} chờ đăng nhập lại...", job_id=job_id, course_id=course_id)
+                while not job["stop_event"].is_set() and not self.token_event.wait(timeout=1.0):
+                    pass
+                if job["stop_event"].is_set():
+                    return
+                with self.lock:
+                    job["status"] = "running"
+                continue
+
+            if schedule_list is None:
+                error_streak += 1
+                backoff = min(60.0, interval * (2 ** min(error_streak - 1, 4))) + random.uniform(0.3, 1.2)
+                self.add_log("warn", f"⚠️ Lỗi mạng khi kiểm tra {course_id}, chờ {backoff:.1f}s rồi thử lại...", job_id=job_id, course_id=course_id)
+                job["stop_event"].wait(backoff)
+                continue
+
+            error_streak = 0
+            lt_obj, th_obj = self._find_lhp_pair(schedule_list, theory_id, practice_id)
+
+            def _parse_slots(obj):
+                if not obj:
+                    return -1, "?"
+                raw = obj.get("NumberRegistOfEmpty")
+                try:
+                    n = int(raw or 0)
+                    return n, str(n)
+                except (ValueError, TypeError):
+                    return 0, str(raw or "?")
+
+            lt_slots, lt_text = _parse_slots(lt_obj)
+            th_slots, th_text = _parse_slots(th_obj) if practice_id else (1, "")
+
+            with self.lock:
+                job["rounds"] += 1
+                job["slots"][theory_id] = lt_text
+                if practice_id:
+                    job["slots"][practice_id] = th_text
+
+            if not lt_obj or (practice_id and not th_obj):
+                if job["rounds"] == 1:
+                    missing = []
+                    if not lt_obj:
+                        missing.append(f"LT {theory_id}")
+                    if practice_id and not th_obj:
+                        missing.append(f"TH {practice_id}")
+                    self.add_log(
+                        "warn",
+                        f"⚠️ Chưa tìm thấy {', '.join(missing)} trong môn {course_id} ({study_type}) — kiểm tra đúng mã LHP & loại hình.",
+                        job_id=job_id,
+                        course_id=course_id,
+                    )
+            else:
+                if not practice_id and int(lt_obj.get("NumberOfChilds") or 0) > 0 and job["rounds"] == 1:
+                    self.add_log(
+                        "warn",
+                        f"⚠️ Lớp LT {theory_id} có {lt_obj.get('NumberOfChilds')} nhóm Thực hành kèm theo — nên nhập thêm Mã LHP Thực hành.",
+                        job_id=job_id,
+                        course_id=course_id,
+                    )
+
+                ready = lt_slots > 0 and (not practice_id or th_slots > 0)
+                if ready:
+                    payload_items = [{**lt_obj, "isOpen": True, "isOpenChilrentTask": False}]
+                    if practice_id and th_obj:
+                        payload_items.append({**th_obj, "isOpen": False, "isOpenChilrentTask": True})
+                    pair_label = f"LT {theory_id} ({lt_slots}) + TH {practice_id} ({th_slots})" if practice_id else f"LT {theory_id} ({lt_slots})"
+                    self.add_log("info", f"🎯 Có chỗ {pair_label} — đang gửi đăng ký...", job_id=job_id, course_id=course_id)
+                    res_status, res_msg = self._register_lhp_items(payload_items, prog_id, dry_run=dry_run)
+                    if res_status == "auth":
+                        with self.lock:
+                            job["status"] = "waiting_token"
+                        self.token_event.clear()
+                        self.add_log("auth", f"🔑 Token hết hạn khi đăng ký {theory_id}!", job_id=job_id, course_id=course_id)
+                        continue
+                    if res_status == "success":
+                        with self.lock:
+                            job["status"] = "success"
+                            job["result"] = f"Đã đăng ký {pair_label}"
+                        self.add_log("success", f"✅ {res_msg} ({pair_label})", job_id=job_id, course_id=course_id)
+                        return
+                    if res_status == "full":
+                        self.add_log("warn", f"⏳ {pair_label} vừa hết chỗ ({res_msg}), tiếp tục canh...", job_id=job_id, course_id=course_id)
+                    elif res_status == "network":
+                        self.add_log("warn", f"⚠️ {res_msg}, tiếp tục canh...", job_id=job_id, course_id=course_id)
+                    else:
+                        with self.lock:
+                            job["status"] = "stopped"
+                            job["result"] = f"Từ chối: {res_msg}"
+                        self.add_log("error", f"🛑 Cổng trường từ chối {pair_label}: {res_msg}", job_id=job_id, course_id=course_id)
+                        return
+
+            job["stop_event"].wait(interval)
+
+    def cancel_registered_class(self, row, turn_id=None, program_id=None):
+        """POST Regist/RemoveScheduleStudyUnit (gửi object lớp Lý thuyết từ GetAllClassRegisted)."""
+        if not isinstance(row, dict) or not (row.get("ScheduleStudyUnitID") or row.get("ScheduleStudyUnitAlias")):
+            return False, "Thiếu thông tin lớp học phần cần hủy."
+        prog_id = self._resolve_program_id(program_id)
+        if not prog_id:
+            return False, "Không xác định được mã chương trình đào tạo (StudyProgramID)."
+        tid = turn_id if turn_id not in (None, "") else self.turn_id
+        if tid in (None, "", 0):
+            ok_q, qdata = self.get_credit_quota(program_id=prog_id)
+            if ok_q and isinstance(qdata, dict):
+                tid = qdata.get("IdDot")
+        if tid in (None, ""):
+            return False, "Chưa lấy được mã đợt đăng ký (IdDot)."
+
+        token = os.environ.get(self.env_key, "")
+        if not token:
+            return False, "Chưa có Token. Vui lòng đăng nhập trước."
+        headers = {**self.headers, "Authorization": f"Bearer {token}"}
+        url = self.api_base + "Regist/RemoveScheduleStudyUnit"
+        params = {
+            "TurnID": str(tid),
+            "StudyProgramID": str(prog_id),
+            "OtpCode": "99999",
+            "OtpType": "OTP_CANCEL",
+        }
+        try:
+            r = self.session.post(url, headers=headers, params=params, json=row, timeout=15)
+        except core.NETWORK_ERRORS as e:
+            return False, f"Lỗi kết nối máy chủ {self.school.upper()}: {type(e).__name__}"
+
+        if r.status_code in (401, 403):
+            return False, "Token hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại."
+        text = (r.text or "").strip().strip('"')
+        if r.ok and "thành công" in text.lower():
+            cid = row.get("ScheduleStudyUnitID") or row.get("StudyUnitID") or ""
+            self.add_log("info", f"🗑️ {text or f'Đã hủy lớp học phần {cid}'}")
+            return True, text or f"Hủy đăng ký thành công {cid}"
+        return False, text[:200] or f"Hủy lớp thất bại (HTTP {r.status_code})"
+
+    def change_registered_group(self, row, target_theory_id="", target_practice_id="", study_type="KH", turn_id=None, program_id=None):
+        """POST Regist/RegistScheduleStudyUnit?Action=CHANGE để chuyển nhóm LHP đã đăng ký."""
+        if not isinstance(row, dict) or not (row.get("ScheduleStudyUnitID") or row.get("ScheduleStudyUnitAlias") or row.get("CurriculumID")):
+            return False, "Thiếu thông tin lớp học phần hiện tại."
+        lt_id = str(target_theory_id or "").strip().upper()
+        th_id = str(target_practice_id or "").strip().upper()
+        if not lt_id:
+            return False, "Vui lòng chọn lớp Lý thuyết đích để chuyển nhóm."
+        prog_id = self._resolve_program_id(program_id)
+        if not prog_id:
+            return False, "Không xác định được mã chương trình đào tạo (StudyProgramID)."
+
+        course_id = str(row.get("StudyUnitID") or "").strip().upper() or self._derive_course_id(
+            row.get("ScheduleStudyUnitID") or row.get("ScheduleStudyUnitAlias") or row.get("CurriculumID") or ""
+        )
+        schedule_list = self._fetch_schedule_list(course_id, study_type or "KH", prog_id)
+        if schedule_list == "auth":
+            return False, "Token hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại."
+        if not isinstance(schedule_list, list) or not schedule_list:
+            return False, f"Không tải được danh sách nhóm cho môn {course_id}."
+
+        lt_obj, th_obj = self._find_lhp_pair(schedule_list, lt_id, th_id)
+        if lt_obj is None:
+            return False, f"Không tìm thấy lớp Lý thuyết {lt_id}."
+        if th_id and th_obj is None:
+            return False, f"Không tìm thấy nhóm Thực hành {th_id}."
+
+        payload_items = [lt_obj] + ([th_obj] if th_obj else [])
+        status, msg = self._register_lhp_items(payload_items, prog_id, dry_run=False, action="CHANGE", turn_id=turn_id)
+        if status == "success":
+            self.add_log("success", f"🔄 {msg} ({lt_id}{f' + {th_id}' if th_id else ''})")
+            return True, msg
+        return False, msg
+
+    def handle_post(self, path, body):
+        """Các route POST mở rộng (canh LHP song song, hủy môn, đổi nhóm) cho cổng PSC."""
+        if path.endswith("/jobs/start-lhp"):
+            ok, data = self.start_lhp_jobs(
+                pairs=body.get("pairs", []),
+                interval=body.get("interval", 3.0),
+                dry_run=body.get("dry_run", False),
+                study_type=body.get("study_type", "KH" if self.school == "vhu" else "NKH"),
+            )
+            return (
+                HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                {"ok": ok, "jobs": data if ok else None, "error": None if ok else data},
+            )
+        if path.endswith("/registered/cancel"):
+            ok, data = self.cancel_registered_class(
+                row=body.get("row"),
+                turn_id=body.get("turn_id"),
+                program_id=body.get("program_id"),
+            )
+            return (
+                HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                {"ok": ok, "message": data if ok else None, "error": None if ok else data},
+            )
+        if path.endswith("/registered/change-group"):
+            ok, data = self.change_registered_group(
+                row=body.get("row"),
+                target_theory_id=body.get("target_theory_id", ""),
+                target_practice_id=body.get("target_practice_id", ""),
+                study_type=body.get("study_type", "KH" if self.school == "vhu" else "NKH"),
+                turn_id=body.get("turn_id"),
+                program_id=body.get("program_id"),
+            )
+            return (
+                HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                {"ok": ok, "message": data if ok else None, "error": None if ok else data},
+            )
+        return None
 
     def start_job(self, course_id, class_ids, interval=3.0, dry_run=False, study_type="KH"):
         if not isinstance(class_ids, (list, tuple)) or not class_ids:
@@ -662,6 +1114,12 @@ class BaseSchoolManager:
         ok, data = self._portal_request("POST", "Regist/GetAllClassAllowRegist", payload=payload)
         if ok:
             rows = data.get("Rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            with self.lock:
+                for row in rows:
+                    if isinstance(row, dict):
+                        suid = str(row.get("StudyUnitID") or row.get("CurriculumID") or "").strip().upper()
+                        if suid:
+                            self._known_study_unit_ids.add(suid)
             return True, {
                 "program_id": prog_id,
                 "study_type": payload["ReqParam2"],

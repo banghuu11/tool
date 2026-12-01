@@ -4,10 +4,19 @@ import { SchoolHeader } from '@/features/school/SchoolHeader';
 import { CourseLookupCard } from '@/features/school/CourseLookupCard';
 import { WatcherPanel } from '@/features/school/WatcherPanel';
 import { LogPanel } from '@/features/school/LogPanel';
-import { RegisteredCoursesCard } from '@/features/school/RegisteredCoursesCard';
+import { HuflitQuickLhpCard } from '@/features/huflit/HuflitQuickLhpCard';
+import { HuflitRegisteredCoursesCard } from '@/features/huflit/HuflitRegisteredCoursesCard';
 import { VhuLoginDialog } from './VhuLoginDialog';
 
-export function VhuPage({ soundOn, onToggleSound, onBackHome }) {
+export function VhuPage({
+  soundOn,
+  onToggleSound,
+  onBackHome,
+  hasValidLicense,
+  licenseKeyCode,
+  onLicenseActivated,
+  onOpenBilling,
+}) {
   const [showLogin, setShowLogin] = useState(false);
   const {
     status,
@@ -33,6 +42,13 @@ export function VhuPage({ soundOn, onToggleSound, onBackHome }) {
         onBackHome={onBackHome}
       />
 
+      <HuflitQuickLhpCard
+        school="vhu"
+        portal={portal}
+        tokenValid={Boolean(status?.token_valid)}
+        onStarted={refresh}
+      />
+
       <CourseLookupCard school="vhu" portal={portal} onAddToQueue={addToQueue} />
 
       <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr]">
@@ -47,7 +63,8 @@ export function VhuPage({ soundOn, onToggleSound, onBackHome }) {
         <LogPanel logs={status?.logs || []} />
       </div>
 
-      <RegisteredCoursesCard
+      <HuflitRegisteredCoursesCard
+        school="vhu"
         portal={portal}
         loading={portalLoading}
         onRefresh={refreshPortal}
@@ -56,6 +73,10 @@ export function VhuPage({ soundOn, onToggleSound, onBackHome }) {
 
       <VhuLoginDialog
         open={showLogin}
+        hasValidLicense={hasValidLicense}
+        licenseKeyCode={licenseKeyCode}
+        onLicenseActivated={onLicenseActivated}
+        onOpenBilling={onOpenBilling}
         onClose={() => setShowLogin(false)}
         onSuccess={(newStatus) => {
           setStatus(newStatus);

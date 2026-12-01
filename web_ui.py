@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from license_client import LicenseClient
 from schools import create_school_managers
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -31,7 +32,7 @@ def _extract_hostname(host_header):
     return raw.split(":", 1)[0]
 
 
-def make_handler(managers):
+def make_handler(managers, license_client: LicenseClient):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass  # giữ terminal gọn
@@ -115,6 +116,45 @@ def make_handler(managers):
                     "data": res if ok else None,
                     "error": None if ok else res,
                 }
+
+            # --- Tool Auth, License & Billing / Admin Proxy ---
+            if op == "u_status":
+                return HTTPStatus.OK, {"ok": True, "data": license_client.get_auth_status(force_verify=bool(data.get("force")))}
+            if op == "u_login":
+                return ok_data(*license_client.login(data.get("identifier", ""), data.get("password", "")))
+            if op == "u_register":
+                return ok_data(*license_client.register(
+                    data.get("email", ""),
+                    data.get("username", ""),
+                    data.get("password", ""),
+                    data.get("full_name", ""),
+                ))
+            if op == "u_logout":
+                return ok_data(*license_client.logout())
+            if op == "k_activate":
+                return ok_data(*license_client.activate_key(data.get("key_code", "")))
+            if op == "be_proxy":
+                method = str(data.get("method", "GET")).upper()
+                path = str(data.get("path", ""))
+                body = data.get("body")
+                params = data.get("params")
+                auth = bool(data.get("auth", True))
+                ok, code, res = license_client.proxy_request(method, path, body=body, params=params, auth=auth)
+                return (
+                    HTTPStatus.OK if ok else code,
+                    {"ok": ok, "data": res if ok else None, "error": None if ok else res},
+                )
+
+            # Kiểm tra License trước khi cho phép chạy thao tác cổng trường
+            protected_ops = {"p1", "p2", "p3", "p4", "p5", "p6", "a1", "a2", "a3", "c1", "j1", "h1", "h2", "h3"}
+            if op in protected_ops:
+                lic = license_client.verify_license(school=manager.school)
+                if not lic.get("valid"):
+                    return HTTPStatus.FORBIDDEN, {
+                        "ok": False,
+                        "license_required": True,
+                        "error": lic.get("reason") or "Vui lòng đăng nhập và kích hoạt License Key hợp lệ để sử dụng.",
+                    }
 
             if op == "s0":
                 return HTTPStatus.OK, manager.get_status()
@@ -206,7 +246,8 @@ def main():
     args = ap.parse_args()
 
     managers = create_school_managers(BASE_DIR, vhu_config=args.config)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(managers))
+    license_client = LicenseClient(BASE_DIR)
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(managers, license_client))
     url = f"http://127.0.0.1:{args.port}"
     print(f"Course Auto-Register Web UI đang chạy tại {url} (Ctrl+C để dừng)")
     if not args.no_browser:

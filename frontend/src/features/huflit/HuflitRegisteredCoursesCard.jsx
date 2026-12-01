@@ -8,17 +8,18 @@ import { Dialog } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 
-export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenValid }) {
+export function HuflitRegisteredCoursesCard({ school = 'huflit', portal, loading, onRefresh, tokenValid }) {
   const registered = portal?.registered || [];
   const quota = portal?.quota;
   const programs = portal?.programs || [];
+  const defaultStudyType = portal?.active_study_type || (school === 'vhu' ? 'KH' : 'NKH');
 
   const [cancelingId, setCancelingId] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
   const [changeTarget, setChangeTarget] = useState(null);
-  const [studyType, setStudyType] = useState('NKH');
+  const [studyType, setStudyType] = useState(defaultStudyType);
   const [groupsLoading, setGroupsLoading] = useState(false);
   const [groupsError, setGroupsError] = useState('');
   const [groupClasses, setGroupClasses] = useState([]);
@@ -46,6 +47,7 @@ export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenV
     setCancelingId(id);
     try {
       const res = await cancelHuflitRegisteredClass({
+        school,
         row,
         turn_id: quota?.IdDot,
         program_id: portal?.program_id,
@@ -72,7 +74,7 @@ export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenV
     setSelectedTheoryId('');
     setSelectedPracticeId('');
     try {
-      const res = await lookupCourse('huflit', { course_id: rawCode, study_type: nextType });
+      const res = await lookupCourse(school, { course_id: rawCode, study_type: nextType });
       if (seq !== fetchSeqRef.current) return;
       if (!res.ok) {
         setGroupsError(res.error || 'Không tải được danh sách nhóm.');
@@ -116,7 +118,7 @@ export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenV
     setError('');
     setNotice('');
     setChangeTarget(row);
-    const initialType = 'NKH';
+    const initialType = defaultStudyType;
     setStudyType(initialType);
     loadGroupsForCourse(row, initialType);
   }
@@ -133,6 +135,7 @@ export function HuflitRegisteredCoursesCard({ portal, loading, onRefresh, tokenV
     setGroupsError('');
     try {
       const res = await changeHuflitRegisteredGroup({
+        school,
         row: changeTarget,
         target_theory_id: selectedTheoryId,
         target_practice_id: selectedPracticeId,
