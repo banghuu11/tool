@@ -20,6 +20,7 @@ class BaseSchoolManager:
 
     school = "base"
     default_term_prefix = ""
+    MAX_ACTIVE_JOBS = 20
 
     def __init__(
         self,
@@ -66,7 +67,7 @@ class BaseSchoolManager:
     def add_log(self, level, message, job_id=None, course_id=None):
         entry = {
             "id": uuid.uuid4().hex[:8],
-            "time": datetime.now().strftime("%H:%M:%S"),
+            "time": datetime.now().strftime("%H:%M:%S.%f")[:-3],
             "level": level,
             "message": message,
             "job_id": job_id,
@@ -254,6 +255,8 @@ class BaseSchoolManager:
 
         found_token = {"value": None}
         api_host = urlparse(self.api_base).netloc.lower()
+        login_host = urlparse(self.login_url).netloc.lower() if self.login_url else ""
+        allowed_storage_hosts = {h for h in (api_host, login_host) if h}
         existing_valid = self._extract_valid_jwt(os.environ.get(self.env_key, ""))
         browser = None
         context = None
@@ -274,7 +277,8 @@ class BaseSchoolManager:
                     if found_token["value"]:
                         return
                     try:
-                        if api_host and api_host not in req.url.lower():
+                        parsed_req = urlparse(req.url)
+                        if parsed_req.scheme.lower() != "https" or parsed_req.netloc.lower() != api_host:
                             return
                         auth = req.headers.get("authorization") or req.headers.get("Authorization")
                         accept_token(self._extract_valid_jwt(auth))
@@ -303,6 +307,9 @@ class BaseSchoolManager:
                         if pg.is_closed():
                             continue
                         try:
+                            pg_parsed = urlparse(pg.url)
+                            if pg_parsed.scheme.lower() != "https" or pg_parsed.netloc.lower() not in allowed_storage_hosts:
+                                continue
                             storage = pg.evaluate(
                                 """() => {
                                     const out = {};
@@ -388,21 +395,31 @@ class BaseSchoolManager:
         return True, {"course_id": course_id, "study_type": study_type, "classes": classes}
 
     def start_job(self, course_id, class_ids, interval=3.0, dry_run=False, study_type="KH"):
-        if not class_ids:
+        if not isinstance(class_ids, (list, tuple)) or not class_ids:
             return False, "Chưa chọn lớp nào để canh."
-        safe_interval = max(2.0, float(interval or 3.0))
+        clean_classes = [str(c).strip() for c in class_ids if isinstance(c, (str, int)) and str(c).strip()]
+        if not clean_classes:
+            return False, "Danh sách lớp không hợp lệ."
+        try:
+            safe_interval = max(2.0, float(interval or 3.0))
+        except (TypeError, ValueError):
+            return False, "Chu kỳ kiểm tra (interval) không hợp lệ."
+        with self.lock:
+            active_count = sum(1 for j in self.jobs.values() if j.get("status") in ("running", "waiting_token"))
+            if active_count >= self.MAX_ACTIVE_JOBS:
+                return False, f"Đã đạt giới hạn tối đa {self.MAX_ACTIVE_JOBS} luồng canh đang chạy."
         job_id = uuid.uuid4().hex[:8]
         stop_event = threading.Event()
         job = {
             "id": job_id,
-            "course_id": course_id,
-            "study_type": study_type,
-            "class_ids": list(class_ids),
+            "course_id": str(course_id or "").strip(),
+            "study_type": str(study_type or "KH").strip(),
+            "class_ids": clean_classes,
             "interval": safe_interval,
             "dry_run": bool(dry_run),
             "status": "running",
             "rounds": 0,
-            "slots": {cid: "?" for cid in class_ids},
+            "slots": {cid: "?" for cid in clean_classes},
             "result": None,
             "stop_event": stop_event,
         }
@@ -411,7 +428,7 @@ class BaseSchoolManager:
         t = threading.Thread(target=self._run_job, args=(job_id,), daemon=True)
         t.start()
         mode = "[THỬ] " if dry_run else ""
-        self.add_log("info", f"👀 {mode}Bắt đầu canh {course_id} ({len(class_ids)} lớp)", job_id=job_id, course_id=course_id)
+        self.add_log("info", f"👀 {mode}Bắt đầu canh {job['course_id']} ({len(clean_classes)} lớp)", job_id=job_id, course_id=job['course_id'])
         return True, self._public_job(job)
 
     def stop_job(self, job_id):

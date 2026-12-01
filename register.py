@@ -9,8 +9,10 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 import requests
 import yaml
@@ -56,11 +58,16 @@ def load_env(path=".env"):
                 os.environ.setdefault(k.strip(), v.strip())
 
 
+_JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+
+
 def save_env_token(token, path=".env", env_key="TOKEN"):
     """Lưu token mới vào os.environ và cập nhật file .env."""
     token = token.strip().strip('"')
     if token.lower().startswith("bearer "):
         token = token[7:].strip()
+    if any(ch in token for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Token chứa ký tự xuống dòng không hợp lệ")
     os.environ[env_key] = token
     lines = []
     found = False
@@ -77,12 +84,17 @@ def save_env_token(token, path=".env", env_key="TOKEN"):
         lines.insert(0, f"{env_key}={token}\n")
     with open(path, "w", encoding="utf-8") as f:
         f.writelines(lines)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     return token
 
 
 def decode_jwt_info(token):
     """Giải mã payload JWT (không verify chữ ký) để lấy thông tin sinh viên và hạn token."""
-    if not token or token.count(".") != 2:
+    if not token or not _JWT_RE.match(token):
         return None
     try:
         payload = token.split(".")[1]
@@ -154,11 +166,14 @@ def fetch_turn_id(session, cfg, retries=10):
 def render(obj, ctx):
     if isinstance(obj, str) and obj == "@item":
         return obj
-    """Thay {placeholder} (course_id, class_id, ...) và ${ENV} trong str/dict/list."""
+    """Mở rộng ${ENV} trên template tĩnh trước, rồi thay {placeholder} (URL-encode nếu là URL)."""
     if isinstance(obj, str):
+        expanded = os.path.expandvars(obj)
+        is_url = expanded.startswith(("http://", "https://"))
         for k, v in ctx.items():
-            obj = obj.replace("{" + k + "}", str(v))
-        return os.path.expandvars(obj)
+            val = quote(str(v), safe="") if is_url else str(v)
+            expanded = expanded.replace("{" + k + "}", val)
+        return expanded
     if isinstance(obj, dict):
         return {k: render(v, ctx) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -247,19 +262,19 @@ def fetch_items(session, cfg, ctx):
         return None
 
 
-def ask_new_token():
+def ask_new_token(env_key="TOKEN"):
     """Token hết hạn: báo bíp và chờ bạn dán token mới (không thoát tool)."""
     print("\a")
     log.error("🔑 TOKEN HẾT HẠN! Đăng nhập lại trên web, lấy token mới (Local Storage > authorizationData > Token).")
     while True:
         t = input("Dán token mới rồi nhấn Enter: ").strip().strip('"')
         if t.lower().startswith("bearer "):
-            t = t[7:]
-        if t.count(".") == 2:
-            os.environ["TOKEN"] = t
-            log.info("Đã cập nhật token, tiếp tục canh...")
+            t = t[7:].strip()
+        if _JWT_RE.match(t) and decode_jwt_info(t):
+            save_env_token(t, env_key=env_key)
+            log.info("Đã cập nhật %s, tiếp tục canh...", env_key)
             return
-        print("Token không đúng định dạng (phải có 2 dấu chấm). Thử lại.")
+        print("Token không đúng định dạng JWT hợp lệ. Thử lại.")
 
 
 def main():
@@ -272,7 +287,10 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler("register.log", encoding="utf-8")])
     load_env()
-    cfg = yaml.safe_load(open(a.config, encoding="utf-8"))
+    with open(a.config, encoding="utf-8") as cf:
+        cfg_text = cf.read()
+    cfg = yaml.safe_load(cfg_text)
+    env_key = "HUFLIT_TOKEN" if "${HUFLIT_TOKEN}" in cfg_text else "TOKEN"
     session = make_session()
     if cfg.get("turn_lookup"):  # tự lấy TurnID (IdDot) từ API
         status, turn_id = fetch_turn_id(session, cfg)
@@ -321,7 +339,7 @@ def main():
             base = {"course_id": course["course_id"], **cfg.get("vars", {})}
             items = fetch_items(session, cfg, {**base, "class_id": ""}) if cfg.get("watch") else {}
             if items == "auth":
-                ask_new_token()
+                ask_new_token(env_key=env_key)
                 continue
             if items is None:
                 log.warning("⚠️ Lỗi mạng khi lấy danh sách lớp, thử lại...")
@@ -347,7 +365,7 @@ def main():
                     pending.remove(course)
                     break
                 if res == "auth":
-                    ask_new_token()
+                    ask_new_token(env_key=env_key)
                     break
                 if res == "full":
                     log.info("⏳ %s vừa đầy (có người nhanh hơn), thử lớp khác...", cand["class_id"])

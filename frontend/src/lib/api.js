@@ -1,36 +1,34 @@
-async function postJson(url, body) {
-  const res = await fetch(url, {
+async function callRpc(school, op, data = {}) {
+  const res = await fetch('/api/rpc', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ school, op, data }),
   });
   return res.json();
 }
 
-export async function getSchoolStatus(school) {
-  const res = await fetch(`/api/status?school=${encodeURIComponent(school)}`);
-  return res.json();
+export function getSchoolStatus(school) {
+  return callRpc(school, 's0');
 }
 
 export function loginAccount(school, { username, password, phonenumber = '' }) {
-  return postJson('/api/login', { school, username, password, phonenumber });
+  return callRpc(school, 'a1', { username, password, phonenumber });
 }
 
 export function startBrowserLogin(school, { username = '', password = '' } = {}) {
-  return postJson('/api/login/browser', { school, username, password });
+  return callRpc(school, 'a2', { username, password });
 }
 
 export function saveSchoolToken(school, token) {
-  return postJson('/api/token', { school, token });
+  return callRpc(school, 'a3', { token });
 }
 
 export function lookupCourse(school, { course_id, study_type }) {
-  return postJson('/api/lookup', { school, course_id, study_type });
+  return callRpc(school, 'c1', { course_id, study_type });
 }
 
 export function startWatchJob(school, { course_id, study_type, class_ids, interval, dry_run }) {
-  return postJson('/api/jobs/start', {
-    school,
+  return callRpc(school, 'j1', {
     course_id,
     study_type,
     class_ids,
@@ -40,32 +38,23 @@ export function startWatchJob(school, { course_id, study_type, class_ids, interv
 }
 
 export function stopWatchJob(school, job_id) {
-  return postJson('/api/jobs/stop', { school, job_id });
+  return callRpc(school, 'j2', { job_id });
 }
 
 export function clearFinishedJobs(school) {
-  return postJson('/api/jobs/clear', { school });
+  return callRpc(school, 'j3');
 }
 
-export async function getPortalOverview(school, { study_type, program_id } = {}) {
-  const params = new URLSearchParams({ school });
-  if (study_type) params.set('study_type', study_type);
-  if (program_id) params.set('program_id', program_id);
-  const res = await fetch(`/api/portal/overview?${params.toString()}`);
-  return res.json();
+export function getPortalOverview(school, { study_type, program_id } = {}) {
+  return callRpc(school, 'p5', { study_type, program_id });
 }
 
-export async function getRegisteredClasses(school, { turn_id, program_id } = {}) {
-  const params = new URLSearchParams({ school });
-  if (turn_id != null) params.set('turn_id', String(turn_id));
-  if (program_id) params.set('program_id', program_id);
-  const res = await fetch(`/api/portal/registered?${params.toString()}`);
-  return res.json();
+export function getRegisteredClasses(school, { turn_id, program_id } = {}) {
+  return callRpc(school, 'p4', { turn_id, program_id });
 }
 
 export function getAllowRegistClasses(school, { study_type, program_id, year_study, term_id, keyword = '' }) {
-  return postJson('/api/portal/allow-regist', {
-    school,
+  return callRpc(school, 'p6', {
     study_type,
     program_id,
     year_study,
@@ -75,8 +64,7 @@ export function getAllowRegistClasses(school, { study_type, program_id, year_stu
 }
 
 export function startHuflitLhpJobs({ pairs, interval, dry_run, study_type }) {
-  return postJson('/api/huflit/jobs/start-lhp', {
-    school: 'huflit',
+  return callRpc('huflit', 'h1', {
     pairs,
     interval,
     dry_run,
@@ -85,9 +73,26 @@ export function startHuflitLhpJobs({ pairs, interval, dry_run, study_type }) {
 }
 
 export function cancelHuflitRegisteredClass({ row, turn_id, program_id }) {
-  return postJson('/api/huflit/registered/cancel', {
-    school: 'huflit',
+  return callRpc('huflit', 'h2', {
     row,
+    turn_id,
+    program_id,
+  });
+}
+
+export function changeHuflitRegisteredGroup({
+  row,
+  target_theory_id,
+  target_practice_id = '',
+  study_type = 'NKH',
+  turn_id,
+  program_id,
+}) {
+  return callRpc('huflit', 'h3', {
+    row,
+    target_theory_id,
+    target_practice_id,
+    study_type,
     turn_id,
     program_id,
   });

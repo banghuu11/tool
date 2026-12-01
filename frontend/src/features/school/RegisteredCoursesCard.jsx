@@ -110,10 +110,14 @@ export function RegisteredCoursesCard({ portal, loading, onRefresh, tokenValid }
                     <TableCell className="text-center font-semibold">
                       {Number(row.Credits || 0)}
                     </TableCell>
-                    <TableCell
-                      className="text-xs leading-relaxed text-slate-700"
-                      dangerouslySetInnerHTML={{ __html: row.Schedules || '' }}
-                    />
+                    <TableCell className="text-xs leading-relaxed text-slate-700">
+                      {(row.Schedules || '').split(/<br\s*\/?>/i).map((part, idx) => (
+                        <span key={idx}>
+                          {idx > 0 && <br />}
+                          {part}
+                        </span>
+                      ))}
+                    </TableCell>
                     <TableCell className="text-xs text-slate-700">
                       {(row.ProfessorName || '').trim()}
                     </TableCell>

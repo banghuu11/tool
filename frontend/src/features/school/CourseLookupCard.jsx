@@ -20,6 +20,16 @@ function parseCourseCodes(raw) {
     .filter(Boolean);
 }
 
+function renderScheduleText(raw) {
+  const parts = String(raw || '').split(/<br\s*\/?>/i);
+  return parts.map((part, idx) => (
+    <span key={idx}>
+      {idx > 0 && <br />}
+      {part}
+    </span>
+  ));
+}
+
 export function CourseLookupCard({ school, portal, onAddToQueue }) {
   const studyTypes = useMemo(() => {
     const raw = portal?.study_types;
@@ -415,12 +425,13 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
                 ))}
               </Select>
               {idx === rows.length - 1 && (
-                <Button variant="outline" size="icon" onClick={addRow} title="Thêm môn khác">
+                <Button type="button" variant="outline" size="icon" onClick={addRow} title="Thêm môn khác">
                   <Plus className="h-4 w-4" />
                 </Button>
               )}
               {rows.length > 1 && (
                 <Button
+                  type="button"
                   variant="destructive"
                   size="icon"
                   onClick={() => removeRow(row.id)}
@@ -594,10 +605,9 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
                                       Sĩ số: {c.NumberOfStudents}
                                     </div>
                                   </TableCell>
-                                  <TableCell
-                                    className="text-xs leading-relaxed text-slate-700"
-                                    dangerouslySetInnerHTML={{ __html: c.Schedules || '' }}
-                                  />
+                                  <TableCell className="text-xs leading-relaxed text-slate-700">
+                                    {renderScheduleText(c.Schedules)}
+                                  </TableCell>
                                   <TableCell className="text-xs text-slate-700">
                                     {(c.ProfessorName || '').trim()}
                                   </TableCell>
@@ -658,10 +668,9 @@ export function CourseLookupCard({ school, portal, onAddToQueue }) {
                                                         Sĩ số: {th.NumberOfStudents}
                                                       </div>
                                                     </td>
-                                                    <td
-                                                      className="px-2 py-2 leading-relaxed text-slate-700"
-                                                      dangerouslySetInnerHTML={{ __html: th.Schedules || '' }}
-                                                    />
+                                                    <td className="px-2 py-2 leading-relaxed text-slate-700">
+                                                      {renderScheduleText(th.Schedules)}
+                                                    </td>
                                                     <td className="w-36 px-2 py-2 text-slate-700">
                                                       {(th.ProfessorName || '').trim()}
                                                     </td>

@@ -5,6 +5,7 @@ import os
 import random
 import threading
 import uuid
+from urllib.parse import urlparse
 
 import register as core
 from .base import BaseSchoolManager
@@ -368,10 +369,10 @@ class HuflitManager(BaseSchoolManager):
                 th_obj = fallback_th
         return lt_obj, th_obj
 
-    def _register_lhp_items(self, payload_items, program_id, dry_run=False):
+    def _register_lhp_items(self, payload_items, program_id, dry_run=False, action="REGIST", turn_id=None):
         if dry_run:
             return "success", "DRY-RUN: bỏ qua gửi đăng ký thật"
-        tid = self.turn_id
+        tid = turn_id if turn_id not in (None, "", 0) else self.turn_id
         if tid in (None, "", 0):
             ok_q, qdata = self.get_credit_quota(program_id=program_id)
             if ok_q and isinstance(qdata, dict):
@@ -386,7 +387,7 @@ class HuflitManager(BaseSchoolManager):
         url = self.api_base + "Regist/RegistScheduleStudyUnit"
         params = {
             "TurnID": str(tid),
-            "Action": "REGIST",
+            "Action": action,
             "StudyProgramID": str(program_id),
         }
         try:
@@ -410,8 +411,18 @@ class HuflitManager(BaseSchoolManager):
         """Tạo song song nhiều job canh trực tiếp theo cặp Mã LHP (Lý thuyết + Thực hành)."""
         if not isinstance(pairs, list) or not pairs:
             return False, "Chưa nhập cặp Mã LHP nào."
+        if len(pairs) > self.MAX_ACTIVE_JOBS:
+            return False, f"Tối đa {self.MAX_ACTIVE_JOBS} cặp môn mỗi lần khởi chạy."
 
-        safe_interval = max(2.0, float(interval or 3.0))
+        try:
+            safe_interval = max(2.0, float(interval or 3.0))
+        except (TypeError, ValueError):
+            return False, "Chu kỳ kiểm tra (interval) không hợp lệ."
+
+        with self.lock:
+            active_count = sum(1 for j in self.jobs.values() if j.get("status") in ("running", "waiting_token"))
+            if active_count >= self.MAX_ACTIVE_JOBS:
+                return False, f"Đã đạt giới hạn tối đa {self.MAX_ACTIVE_JOBS} luồng canh đang chạy."
         created = []
         for raw in pairs:
             if not isinstance(raw, dict):
@@ -420,6 +431,10 @@ class HuflitManager(BaseSchoolManager):
             practice_id = str(raw.get("practice_id") or "").strip().upper()
             if not theory_id:
                 continue
+            with self.lock:
+                active_now = sum(1 for j in self.jobs.values() if j.get("status") in ("running", "waiting_token"))
+                if active_now >= self.MAX_ACTIVE_JOBS:
+                    break
             st = str(raw.get("study_type") or study_type or "NKH").strip().upper()
             course_id = str(raw.get("course_id") or "").strip().upper() or self._derive_course_id(theory_id)
             class_ids = [theory_id] + ([practice_id] if practice_id else [])
@@ -575,6 +590,40 @@ class HuflitManager(BaseSchoolManager):
 
             job["stop_event"].wait(interval)
 
+    def change_registered_group(self, row, target_theory_id="", target_practice_id="", study_type="NKH", turn_id=None, program_id=None):
+        """POST Regist/RegistScheduleStudyUnit?Action=CHANGE để chuyển nhóm LHP đã đăng ký."""
+        if not isinstance(row, dict) or not (row.get("ScheduleStudyUnitID") or row.get("ScheduleStudyUnitAlias") or row.get("CurriculumID")):
+            return False, "Thiếu thông tin lớp học phần hiện tại."
+        lt_id = str(target_theory_id or "").strip().upper()
+        th_id = str(target_practice_id or "").strip().upper()
+        if not lt_id:
+            return False, "Vui lòng chọn lớp Lý thuyết đích để chuyển nhóm."
+        prog_id = self._resolve_program_id(program_id)
+        if not prog_id:
+            return False, "Không xác định được mã chương trình đào tạo (StudyProgramID)."
+
+        course_id = str(row.get("StudyUnitID") or "").strip().upper() or self._derive_course_id(
+            row.get("ScheduleStudyUnitID") or row.get("ScheduleStudyUnitAlias") or row.get("CurriculumID") or ""
+        )
+        schedule_list = self._fetch_schedule_list(course_id, study_type or "NKH", prog_id)
+        if schedule_list == "auth":
+            return False, "Token hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại."
+        if not isinstance(schedule_list, list) or not schedule_list:
+            return False, f"Không tải được danh sách nhóm cho môn {course_id}."
+
+        lt_obj, th_obj = self._find_lhp_pair(schedule_list, lt_id, th_id)
+        if lt_obj is None:
+            return False, f"Không tìm thấy lớp Lý thuyết {lt_id}."
+        if th_id and th_obj is None:
+            return False, f"Không tìm thấy nhóm Thực hành {th_id}."
+
+        payload_items = [lt_obj] + ([th_obj] if th_obj else [])
+        status, msg = self._register_lhp_items(payload_items, prog_id, dry_run=False, action="CHANGE", turn_id=turn_id)
+        if status == "success":
+            self.add_log("success", f"🔄 {msg} ({lt_id}{f' + {th_id}' if th_id else ''})")
+            return True, msg
+        return False, msg
+
     def handle_post(self, path, body):
         """Các route POST riêng của HUFLIT (tách khỏi web_ui.py chung)."""
         if path == "/api/huflit/jobs/start-lhp":
@@ -598,7 +647,38 @@ class HuflitManager(BaseSchoolManager):
                 HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
                 {"ok": ok, "message": data if ok else None, "error": None if ok else data},
             )
+        if path == "/api/huflit/registered/change-group":
+            ok, data = self.change_registered_group(
+                row=body.get("row"),
+                target_theory_id=body.get("target_theory_id", ""),
+                target_practice_id=body.get("target_practice_id", ""),
+                study_type=body.get("study_type", "NKH"),
+                turn_id=body.get("turn_id"),
+                program_id=body.get("program_id"),
+            )
+            return (
+                HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+                {"ok": ok, "message": data if ok else None, "error": None if ok else data},
+            )
         return None
+
+    @staticmethod
+    def _is_trusted_sso_url(url):
+        try:
+            p = urlparse(url or "")
+        except Exception:
+            return False
+        if p.scheme.lower() != "https":
+            return False
+        host = (p.hostname or "").lower()
+        return (
+            host == "dkmh.huflit.edu.vn"
+            or host.endswith(".huflit.edu.vn")
+            or host == "login.microsoftonline.com"
+            or host.endswith(".microsoftonline.com")
+            or host == "login.microsoft.com"
+            or host == "login.live.com"
+        )
 
     def _after_browser_goto(self, page, username, password):
         """Tự động bấm Office 365 (bắt cả popup/tab mới) và điền TK/MK 1 lần cho HUFLIT."""
@@ -613,12 +693,20 @@ class HuflitManager(BaseSchoolManager):
                     with page.context.expect_page(timeout=8000) as popup_info:
                         o365_btn.click()
                     auth_page = popup_info.value
-                    auth_page.wait_for_load_state("domcontentloaded", timeout=15000)
                 except Exception:
                     if len(page.context.pages) > 1:
                         auth_page = page.context.pages[-1]
+                if auth_page != page:
+                    try:
+                        auth_page.wait_for_url(lambda u: bool(u) and not u.startswith("about:"), timeout=10000)
+                        auth_page.wait_for_load_state("domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
         except Exception:
             pass
+
+        if not self._is_trusted_sso_url(auth_page.url):
+            return f"Chuyển hướng đăng nhập không thuộc trang Microsoft/HUFLIT hợp lệ ({auth_page.url})."
 
         try:
             other_acc = auth_page.locator("#otherTile").first
@@ -630,6 +718,8 @@ class HuflitManager(BaseSchoolManager):
         try:
             email_input = auth_page.locator("input[name='loginfmt'], input[type='email']").first
             email_input.wait_for(state="visible", timeout=15000)
+            if not self._is_trusted_sso_url(auth_page.url):
+                return "Trang nhập tài khoản không thuộc origin tin cậy."
             email_input.fill(username)
             auth_page.locator("#idSIButton9, input[type='submit']").first.click()
             auth_page.wait_for_timeout(800)
@@ -642,6 +732,8 @@ class HuflitManager(BaseSchoolManager):
         try:
             pwd_input = auth_page.locator("input[name='passwd'], input[type='password']").first
             pwd_input.wait_for(state="visible", timeout=15000)
+            if not self._is_trusted_sso_url(auth_page.url):
+                return "Trang nhập mật khẩu không thuộc origin tin cậy."
             pwd_input.fill(password)
             auth_page.locator("#idSIButton9, input[type='submit']").first.click()
             auth_page.wait_for_timeout(1200)
